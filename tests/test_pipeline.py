@@ -128,6 +128,20 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(doc.tables[4].rows[2].cells[1].text, "")
         self.assertEqual(doc.tables[4].rows[2].cells[-1].text, "Project 2")
 
+    def test_empty_header_footer_layout_tables_are_removed(self):
+        template = Document(MASTER)
+        template.sections[0].header.paragraphs[0].text = "Candidate contact"
+        template.sections[0].footer.paragraphs[0].text = "Resume footer"
+        source = self.folder / "template.docx"
+        template.save(source)
+
+        generated = Document(populate_coforge_document(self.data, source, self.folder / "clean.docx"))
+        section = generated.sections[0]
+        self.assertEqual(section.header.tables, [])
+        self.assertEqual(section.footer.tables, [])
+        self.assertEqual(section.header.paragraphs[0].text, "Candidate contact")
+        self.assertEqual(section.footer.paragraphs[0].text, "Resume footer")
+
     def test_role_only_and_display_dates(self):
         self.data["private_names"] = ["Banking"]
         self.data["projects"][0].update(role="Developer, HSN Tech Solutions", duration="03/2016 – 09/2017",

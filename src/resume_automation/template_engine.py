@@ -75,6 +75,17 @@ def _bullets(doc):
     return {kind: numbers.get(kind, fallback) for kind in ("bullet", "skill")}
 
 
+def _remove_empty_header_footer_tables(doc):
+    for section in doc.sections:
+        for story in (section.header, section.first_page_header, section.even_page_header,
+                      section.footer, section.first_page_footer, section.even_page_footer):
+            for table in story.tables:
+                has_graphics = table._tbl.xpath(".//w:drawing | .//w:pict | .//w:object")
+                has_text = any(cell.text.strip() for row in table.rows for cell in row.cells)
+                if not has_text and not has_graphics:
+                    table._tbl.getparent().remove(table._tbl)
+
+
 def _items(values, *, sentences=False):
     for value in values:
         # Collapse soft wraps while retaining explicit source bullet boundaries.
@@ -126,6 +137,7 @@ def populate_coforge_document(data, template_path, output_path):
     if Path(template_path).resolve() == output.resolve():
         raise ValueError("Choose an output path distinct from the master template")
     doc = Document(template_path)
+    _remove_empty_header_footer_tables(doc)
     tables = []
     numbers = _bullets(doc)
     for table in doc.tables:
