@@ -4,13 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "resume-automation"
-version = "0.1.0"
+version = "1.0.0"
 description = "Convert resumes into structured Coforge Word documents"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "docling>=2.70,<3",
-    "pypdfium2>=4.30,<6",
+    "Flask>=3.1.3,<4",
+    "waitress>=3.0.2,<4",
+    "Pillow>=11,<14",
+    "rapidocr-onnxruntime>=1.4.4,<2",
+    "pypdfium2>=5.15,<6",
     "pydantic>=2.8,<3",
     "python-docx>=1.2,<2",
     "langgraph>=1,<2",
@@ -23,6 +26,20 @@ dependencies = [
 
 [project.scripts]
 resume-automation = "resume_automation.cli:main"
+resume-studio = "resume_automation.studio.__main__:main"
+
+[project.optional-dependencies]
+layout = ["docling>=2.70,<3"]
+test = ["playwright==1.58.0", "huggingface-hub>=0.30,<2", "ruff==0.17.6"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.setuptools.package-data]
+resume_automation = ["resources/*.docx", "studio/static/*"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

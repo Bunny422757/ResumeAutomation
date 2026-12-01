@@ -1,11 +1,10 @@
 """Recover explicitly labelled project overviews with their engagement metadata."""
-from dataclasses import dataclass
 import re
+from dataclasses import dataclass
 
 from docx.table import _Cell
 
 from .presentation import display_duration
-
 
 _OVERVIEW = re.compile(r"^(?:project\s+)?(?:overview|description|summary)\s*(?:[:|]\s*(.*)|$)", re.I)
 RESPONSIBILITIES = r"(?:(?:my|key|project) |roles?\s*(?:&|and)\s*)?responsibilities"

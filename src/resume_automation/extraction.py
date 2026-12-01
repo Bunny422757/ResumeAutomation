@@ -2,21 +2,21 @@ import json
 import os
 import re
 import time
-from html import unescape
 from dataclasses import dataclass
 from functools import lru_cache
+from html import unescape
 from pathlib import Path
 from threading import Lock
 from typing import Literal
 
 import requests
-from langchain_core.language_models import LLM
-from pydantic import SecretStr
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from langchain_core.language_models import LLM
+from pydantic import Field, SecretStr
 
 from .overviews import Section, match_sections, sections, word_sections
-from .schema import Contract, CoforgeResumeSchema, SkillCategory, ProjectBlock, router_schema, split_skills
+from .schema import CoforgeResumeSchema, Contract, ProjectBlock, SkillCategory, router_schema, split_skills
 
 API_URL = "https://quasarmarket.coforge.com/qag/llmrouter-api/v2/chat/completions"
 
@@ -71,7 +71,7 @@ def get_converter():
 _conversion_lock = Lock()
 
 
-_PDF_BULLET = re.compile(r"^(?:[\uf076\uf0a7\uf0b7•●▪◦⁃]|\d+[.)]|o|[-*–—−])\s*(.+)$")
+_PDF_BULLET = re.compile(r"^(?:[\uf076\uf0a7\uf0b7•●▪◦⁃]|\d+[.)]|o(?=\s)|[-*–—−])\s*(.+)$")
 _PDF_HEADINGS = {
     "profilesummary", "professionalsummary", "careersummary", "executivesummary",
     "skill", "skills", "technicalskills", "keyskills", "coreskills",
@@ -160,6 +160,9 @@ def load_source_with_docling(path: Path) -> SourceDocument:
                 raise ValueError(f"Docling conversion failed for {path.name} ({status}).")
             markdown = result.document.export_to_markdown()
     except Exception as exc:
+        if isinstance(exc, ModuleNotFoundError) and exc.name == "docling":
+            from .studio.sources import load_source
+            return load_source(path.suffix.lower(), path.read_bytes())
         if path.suffix.lower() != ".pdf" or not _is_missing_huggingface_model(exc):
             raise
         return _load_pdf_without_docling(path, exc)
@@ -201,7 +204,7 @@ class CustomLLM(LLM):
     api_key: SecretStr
     temperature: Literal[0.0] = 0.0
     top_p: Literal[1.0] = 1.0
-    max_tokens: int = 4000
+    max_tokens: int = Field(default=4000, ge=1, le=128000)
 
     @property
     def _llm_type(self) -> str:
@@ -222,23 +225,32 @@ class CustomLLM(LLM):
         if stop:
             payload["stop"] = stop
         for attempt in range(6):
-            response = requests.post(
-                self.endpoint_url,
-                headers={"Content-Type": "application/json", "X-API-KEY": self.api_key.get_secret_value()},
-                json=payload, timeout=(10, 120), allow_redirects=False,
-            )
-            if getattr(response, "status_code", None) == 429 and attempt < 5:
+            try:
+                response = requests.post(
+                    self.endpoint_url,
+                    headers={"Content-Type": "application/json", "X-API-KEY": self.api_key.get_secret_value()},
+                    json=payload, timeout=(10, 120), allow_redirects=False,
+                )
+            except (requests.ConnectionError, requests.Timeout):
+                if attempt >= 2:
+                    raise
+                time.sleep(2 ** attempt)
+                continue
+            if getattr(response, "status_code", None) in (429, 502, 503, 504) and attempt < 5:
                 time.sleep(min(30, (2 ** attempt) * 2))
                 continue
             response.raise_for_status()
             break
         if response.is_redirect:
             raise ValueError("Unexpected redirect from Coforge AI Studio.")
-        choice = response.json()["choices"][0]
+        try:
+            choice = response.json()["choices"][0]
+            message = choice["message"]
+        except (ValueError, TypeError, KeyError, IndexError) as exc:
+            raise ValueError("Invalid structured response from Coforge AI Studio.") from exc
         if choice.get("finish_reason") not in (None, "stop"):
             raise ValueError(f"Incomplete Coforge response ({choice['finish_reason']}).")
-        message = choice["message"]
-        if message.get("refusal") or not isinstance(message.get("content"), str):
+        if not isinstance(message, dict) or message.get("refusal") or not isinstance(message.get("content"), str):
             raise ValueError("Coforge router did not provide structured content.")
         return message["content"]
 

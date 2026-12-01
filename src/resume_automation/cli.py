@@ -1,28 +1,32 @@
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from hashlib import sha256
 import json
-from pathlib import Path
 import sys
+from hashlib import sha256
+from pathlib import Path
 from threading import Lock
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from .paths import INPUT_DIR, LEGACY_INPUT_DIR, MASTER_TEMPLATE, OUTPUT_DIR, resolve_input_path
-from .extraction import load_source_with_docling
 from .coverage import source_coverage
+from .extraction import load_source_with_docling
+from .paths import INPUT_DIR, LEGACY_INPUT_DIR, MASTER_TEMPLATE, OUTPUT_DIR, resolve_input_path
 from .pipeline import build_graph, verify
 from .schema import CoforgeResumeSchema
+from .studio.config import FORMATS
+from .studio.directory import convert_directory
+from .studio.uploads import BatchError
 
 
 def discover(folder):
     folder = resolve_input_path(folder)
-    extensions = {".pdf", ".docx", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
+    extensions = FORMATS
     if folder.is_file():
         if folder.name.startswith("~$") or folder.suffix.lower() not in extensions:
             raise ValueError(f"Unsupported resume: {folder.name}. Expected PDF, DOCX or a supported image.")
         return [folder]
+    if folder.resolve() == INPUT_DIR.resolve() and not folder.exists() and LEGACY_INPUT_DIR.is_dir():
+        folder = LEGACY_INPUT_DIR
     if not folder.is_dir():
         raise ValueError(f"Input file or directory does not exist: {folder}")
     folders = [folder]
@@ -91,24 +95,6 @@ def _process_thread(graph, path, approve_all, digest):
     return f"Generated {result['output_docx_path']}"
 
 
-def run_bulk_batch(graph, folder, workers, approve_all=False):
-    files = discover(folder)
-    print(f"Discovered {len(files)} resumes.")
-    failures = 0
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(process, graph, path, approve_all): path for path in files}
-        for future in as_completed(futures):
-            try:
-                status = future.result()
-                print(f"{futures[future].name}: {status}")
-                if approve_all and status.startswith("Review "):
-                    failures += 1
-            except Exception as exc:
-                failures += 1
-                print(f"{futures[future].name}: {type(exc).__name__}: {exc}", file=sys.stderr)
-    return int(bool(failures))
-
-
 def main():
     parser = argparse.ArgumentParser(description="Generate or review Coforge resumes")
     parser.add_argument("--inputs", type=Path, default=INPUT_DIR,
@@ -125,15 +111,26 @@ def main():
     args = parser.parse_args()
     if args.workers < 1 or (args.corrected and not args.approve):
         parser.error("Use positive --workers and use --corrected only with --approve.")
+    thread = args.show or args.approve
+    if not thread:
+        try:
+            files = discover(args.inputs)
+            if not resolve_input_path(args.inputs).is_file():
+                print(f"Generated {convert_directory(files, args.output, args.template, args.workers)}")
+                return 0
+        except (ValueError, BatchError) as exc:
+            parser.error(str(exc))
     args.output.mkdir(parents=True, exist_ok=True)
     with SqliteSaver.from_conn_string(str(args.output / "checkpoints.sqlite")) as saver:
         graph = build_graph(saver, args.template, args.output)
-        thread = args.show or args.approve
         if not thread:
             try:
-                return run_bulk_batch(graph, args.inputs, args.workers, args.approve_all)
-            except ValueError as exc:
-                parser.error(str(exc))
+                status = process(graph, files[0], args.approve_all)
+                print(status)
+                return int(args.approve_all and status.startswith("Review "))
+            except Exception as exc:
+                print(f"Conversion failed ({type(exc).__name__}).", file=sys.stderr)
+                return 1
         config = {"configurable": {"thread_id": thread}}
         pending = graph.get_state(config).interrupts
         if not pending:

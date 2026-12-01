@@ -1,6 +1,6 @@
 """Compare identifiable source content with the fields destined for the resume."""
-from collections import Counter
 import re
+from collections import Counter
 
 from .extraction import overview_records, project_blocks, recover_skill_lists
 from .overviews import RESPONSIBILITIES, sections

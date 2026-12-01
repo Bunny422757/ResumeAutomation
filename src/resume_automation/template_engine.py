@@ -1,18 +1,18 @@
+import re
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
-import re
 from tempfile import NamedTemporaryFile
 from zipfile import ZipFile
 
-from docx.shared import Pt
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.shared import Pt
 from docx.table import Table, _Cell
 
-from .schema import CoforgeResumeSchema
 from .presentation import display_duration, display_text, private_names
+from .schema import CoforgeResumeSchema
 
 
 def _cell(table, row, column=0):
@@ -137,6 +137,9 @@ def populate_coforge_document(data, template_path, output_path):
     if Path(template_path).resolve() == output.resolve():
         raise ValueError("Choose an output path distinct from the master template")
     doc = Document(template_path)
+    doc.core_properties.author = "Coforge"
+    doc.core_properties.last_modified_by = "Coforge"
+    doc.core_properties.title = f"{resume.full_name} - Coforge Resume"
     _remove_empty_header_footer_tables(doc)
     tables = []
     numbers = _bullets(doc)

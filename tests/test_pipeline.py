@@ -1,12 +1,12 @@
 import json
 import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from contextlib import redirect_stdout
-from io import StringIO
-from hashlib import sha256
 import sys
 import unittest
+from contextlib import redirect_stdout
+from hashlib import sha256
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
@@ -18,8 +18,8 @@ from lxml import etree
 
 from resume_automation.cli import discover, main, process
 from resume_automation.coverage import source_coverage
-from resume_automation.overviews import sections
 from resume_automation.extraction import SourceDocument, extract_source, load_source_with_docling
+from resume_automation.overviews import sections
 from resume_automation.paths import MASTER_TEMPLATE as MASTER
 from resume_automation.paths import resolve_input_path
 from resume_automation.pipeline import build_graph, verify
@@ -358,7 +358,7 @@ class PipelineTests(unittest.TestCase):
         output = self.folder / "output"
 
         def run(*args):
-            argv = ["batch_run.py", "--inputs", str(self.folder), "--output", str(output), *args]
+            argv = ["batch_run.py", "--inputs", str(self.source), "--output", str(output), *args]
             with patch.object(sys, "argv", argv), redirect_stdout(StringIO()) as stream:
                 self.assertEqual(main(), 0)
                 return stream.getvalue().strip()

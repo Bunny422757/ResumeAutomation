@@ -1,5 +1,6 @@
 .env
 .venv/
+.studio-venv/
 .vscode/
 __pycache__/
 *.pyc
@@ -11,6 +12,7 @@ dist/
 *.egg-info/
 coverage.xml
 *.sqlite
+*.sqlite3*
 local_data/
 artifacts/
 Inputs/

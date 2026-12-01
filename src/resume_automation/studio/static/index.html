@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#082340" />
+    <title>Resume converter · Coforge</title>
+    <link rel="icon" href="/assets/coforge.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/studio.css" />
+    <script type="module" src="/assets/studio.js"></script>
+  </head>
+  <body>
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="i-upload" viewBox="0 0 24 24">
+        <path
+          d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"
+        />
+      </symbol>
+      <symbol id="i-file" viewBox="0 0 24 24">
+        <path d="M6 2.5h8l5 5v14H6zM14 3v5h5M9 13h7m-7 4h5" />
+      </symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24">
+        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+        <circle cx="12" cy="12" r="3" />
+      </symbol>
+      <symbol id="i-stack" viewBox="0 0 24 24">
+        <path d="m3 8 9-5 9 5-9 5-9-5Zm0 5 9 5 9-5M3 18l9 5 9-5" />
+      </symbol>
+      <symbol id="i-download" viewBox="0 0 24 24">
+        <path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4" />
+      </symbol>
+      <symbol id="i-check" viewBox="0 0 24 24">
+        <path d="m4 12 5 5L20 6" />
+      </symbol>
+      <symbol id="i-help" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1.4.8-1.5 1-1.5 2.6M12 16.8v.2" />
+      </symbol>
+    </svg>
+    <header class="mast">
+      <div class="wrap mast-inner">
+        <a href="/" class="logo" aria-label="Coforge resume converter home"
+          ><img src="/assets/coforge.svg" alt="Coforge"
+        /></a>
+        <span class="workspace">Talent workspace</span>
+        <button class="help quiet" id="help">
+          <svg><use href="#i-help" /></svg>Quick guide
+        </button>
+      </div>
+    </header>
+    <main>
+      <section class="hero">
+        <div class="wrap hero-inner">
+          <div class="hero-copy">
+            <h1>Resume converter<span>.</span></h1>
+            <p>
+              Turn five candidate resumes into editable Word documents in the
+              Coforge template.
+            </p>
+            <button class="sample" id="example">
+              <svg><use href="#i-eye" /></svg> Preview the template
+              <span aria-hidden="true">↗</span>
+            </button>
+          </div>
+          <div class="art" aria-hidden="true">
+            <div class="contours"></div>
+            <div class="back-paper"></div>
+            <div class="middle-paper"></div>
+            <img class="front-paper" src="/assets/template-page.webp" alt="" />
+          </div>
+        </div>
+      </section>
+      <div class="wrap body">
+        <ol class="steps" aria-label="Conversion steps">
+          <li aria-current="step"><b>1</b> Upload</li>
+          <li><b>2</b> Process</li>
+          <li><b>3</b> Results</li>
+        </ol>
+        <div class="columns">
+          <section class="card editor" aria-labelledby="stage-title">
+            <h2 id="stage-title" tabindex="-1">Upload resumes</h2>
+            <p class="intro" id="intro">
+              Select five files to start your batch.
+            </p>
+            <p role="alert" id="message" hidden></p>
+            <div id="upload">
+              <input
+                type="file"
+                id="picker"
+                multiple
+                hidden
+                accept=".docx,.pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp"
+              />
+              <div class="drop" id="drop">
+                <div class="upload-icon">
+                  <svg><use href="#i-upload" /></svg>
+                </div>
+                <strong>Drop your resumes here</strong>
+                <span>PDF, DOCX or image files</span>
+                <button id="choose" class="primary" disabled>
+                  Choose files <span aria-hidden="true">+</span>
+                </button>
+              </div>
+              <ol
+                class="files"
+                id="selection"
+                aria-label="Selected resumes"
+              ></ol>
+              <button id="convert" class="primary convert" hidden>
+                Convert batch <svg><use href="#i-arrow" /></svg>
+              </button>
+            </div>
+            <div id="processing" hidden>
+              <progress
+                id="progress"
+                max="5"
+                value="0"
+                aria-label="Converted resumes"
+              ></progress>
+              <p id="progress-label" role="status"></p>
+            </div>
+            <div id="results" hidden>
+              <ol
+                class="files"
+                id="outputs"
+                aria-label="Converted resumes"
+              ></ol>
+              <div class="actions">
+                <a class="primary" id="archive"
+                  >Download all <svg><use href="#i-download" /></svg></a
+                ><button class="outline restart">New batch</button>
+              </div>
+            </div>
+            <button id="restart" class="outline restart" hidden>
+              Start a new batch
+            </button>
+          </section>
+          <aside class="card summary">
+            <div class="aside-title">
+              <svg><use href="#i-stack" /></svg>
+              <h2>Batch overview</h2>
+            </div>
+            <div class="count">
+              <span id="count-label">Files selected</span
+              ><strong id="count">0 / 5</strong>
+            </div>
+            <div class="segments" aria-hidden="true">
+              <i></i><i></i><i></i><i></i><i></i>
+            </div>
+            <dl>
+              <div>
+                <dt>File size limit</dt>
+                <dd id="limit">—</dd>
+              </div>
+              <div>
+                <dt>Output format</dt>
+                <dd>Word (.docx)</dd>
+              </div>
+              <div>
+                <dt>Results available</dt>
+                <dd id="retention">—</dd>
+              </div>
+            </dl>
+          </aside>
+        </div>
+        <noscript>Enable JavaScript to select and convert resumes.</noscript>
+        <footer><span>Coforge</span><span>Talent workspace</span></footer>
+      </div>
+    </main>
+    <dialog id="guide">
+      <div class="modal-heading">
+        <h2>Quick guide</h2>
+        <button class="close" aria-label="Close guide">×</button>
+      </div>
+      <ol class="guide-list">
+        <li>
+          <strong>Select five resumes</strong>
+          <p>
+            Add files together or one at a time. You can remove individual files
+            before conversion.
+          </p>
+        </li>
+        <li>
+          <strong>Convert the batch</strong>
+          <p>
+            Text is extracted using the Coforge AI Studio gateway. Keep this
+            browser session to return to your results.
+          </p>
+        </li>
+        <li>
+          <strong>Review and download</strong>
+          <p>
+            Preview each formatted resume, then download individual Word
+            documents or the complete batch.
+          </p>
+        </li>
+      </ol>
+    </dialog>
+    <dialog id="viewer">
+      <div class="modal-heading">
+        <h2 id="preview-title">Template preview</h2>
+        <button class="close" aria-label="Close preview">×</button>
+      </div>
+      <div class="page-view">
+        <img id="frame" alt="Formatted resume page" />
+      </div>
+      <div class="preview-controls">
+        <button class="outline" id="previous" aria-label="Previous page">
+          ←
+        </button>
+        <span role="status" id="page-number"></span>
+        <button class="outline" id="next" aria-label="Next page">→</button>
+        <a id="open-preview" target="_blank" rel="noopener">Open PDF ↗</a>
+      </div>
+    </dialog>
+  </body>
+</html>

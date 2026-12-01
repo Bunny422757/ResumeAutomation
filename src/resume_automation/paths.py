@@ -3,8 +3,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_source_root = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = _source_root if (_source_root / "pyproject.toml").is_file() else Path.cwd()
 load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 
@@ -18,12 +18,13 @@ def _configured_path(name: str, default: Path) -> Path:
 
 INPUT_DIR = _configured_path("RESUME_INPUT_DIR", PROJECT_ROOT / "local_data" / "incoming")
 OUTPUT_DIR = _configured_path("RESUME_OUTPUT_DIR", PROJECT_ROOT / "artifacts")
-_default_template = PROJECT_ROOT / "templates" / "coforge" / "master_template.docx"
-_legacy_template = PROJECT_ROOT / "templates" / "Role - Name - Coforge.docx"
-MASTER_TEMPLATE = _configured_path(
-    "RESUME_TEMPLATE_PATH",
-    _default_template if _default_template.exists() or not _legacy_template.exists() else _legacy_template,
-)
+_bundled_template = Path(__file__).with_name("resources") / "master_template.docx"
+MASTER_TEMPLATE = _configured_path("RESUME_TEMPLATE_PATH", _bundled_template)
+if not MASTER_TEMPLATE.exists() and MASTER_TEMPLATE in {
+    PROJECT_ROOT / "templates" / "coforge" / "master_template.docx",
+    PROJECT_ROOT / "templates" / "Role - Name - Coforge.docx",
+}:
+    MASTER_TEMPLATE = _bundled_template
 LEGACY_INPUT_DIR = PROJECT_ROOT / "Inputs"
 
 

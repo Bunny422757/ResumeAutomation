@@ -6,15 +6,17 @@ if not "%~2"=="" (
     popd
     exit /b 2
 )
-if not exist ".venv\Scripts\python.exe" (
+set "RESUME_PYTHON=.studio-venv\Scripts\python.exe"
+if not exist "%RESUME_PYTHON%" set "RESUME_PYTHON=.venv\Scripts\python.exe"
+if not exist "%RESUME_PYTHON%" (
     echo Python environment missing. See First-time setup in README.md. 1>&2
     popd
     exit /b 1
 )
 if "%~1"=="" (
-    ".venv\Scripts\python.exe" -m resume_automation --approve-all
+    "%RESUME_PYTHON%" -m resume_automation --approve-all
 ) else (
-    ".venv\Scripts\python.exe" -m resume_automation --approve-all --inputs "%~1"
+    "%RESUME_PYTHON%" -m resume_automation --approve-all --inputs "%~1"
 )
 set "EXIT_CODE=%ERRORLEVEL%"
 popd
