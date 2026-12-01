@@ -6,8 +6,12 @@ MONTHS = "January February March April May June July August September October No
 MONTH_NUMBER = r"(?:0?[1-9]|1[0-2])"
 YEAR = r"(?:19|20)\d{2}"
 MONTH_WORD = "|".join(sorted({s for m in MONTHS for s in (m, m[:3])} | {"Sept"}, key=len, reverse=True))
-WORD_DATE = rf"(?:{MONTH_WORD})\.?[\s,’'/-]+(?:{YEAR}|\d{{2}})"
-DATE = rf"(?:{MONTH_NUMBER}[/.-]{YEAR}|{YEAR}[-/.]{MONTH_NUMBER}|{WORD_DATE})"
+DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+DAY_WORD = rf"{DAY}(?:st|nd|rd|th)?"
+MONTH_NAME = rf"(?:{MONTH_WORD})\.?"
+WORD_DATE = (rf"(?:{MONTH_NAME}\s+{DAY_WORD},?\s+{YEAR}|(?:{DAY_WORD}[\s./-]+)?"
+             rf"{MONTH_NAME}(?:[\s,’'/-]*{YEAR}|[\s,’'/-]+\d{{2}}))")
+DATE = rf"(?:(?:{DAY}[/.-])?{MONTH_NUMBER}[/.-]{YEAR}|{YEAR}[-/.]{MONTH_NUMBER}(?:[-/.]{DAY})?|{WORD_DATE})"
 CURRENT = r"(?:present|current|ongoing|now|(?:till|to) date)"
 DATE_RANGE = re.compile(rf"(?<!\w)({DATE})\s*(?:[-–—]|\bto\b|\buntil\b)\s*({DATE}|{CURRENT})(?!\w)", re.I)
 
@@ -20,8 +24,14 @@ def display_duration(value):
     def endpoint(token):
         if re.fullmatch(CURRENT, token, re.I):
             return "Present"
-        parts = re.findall(r"[A-Za-z]+|\d+", token)
-        month, year = reversed(parts) if len(parts[0]) == 4 and parts[0].isdigit() else parts
+        parts = re.findall(r"\d+", token)
+        word = re.search(MONTH_WORD, token, re.I)
+        if word:
+            month, year = word[0], parts[-1]
+        elif len(parts[0]) == 4:
+            year, month = parts[:2]
+        else:
+            month, year = parts[-2:]
         if len(year) == 2:
             year = ("19" if int(year) >= 69 else "20") + year
         name = MONTHS[int(month) - 1] if month.isdigit() else next(

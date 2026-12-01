@@ -51,7 +51,9 @@ resume. Emit each engagement once. When Roles & Responsibilities and a numbered 
 the same work, build the project list from the numbered projects. Attach the corresponding responsibilities
 using the named client, product, domain and role as evidence. A role heading above a list of duties is not
 a second project. For the role field use the job title without the experience label or location.
-Copy only dates explicitly tied to that engagement. Sort newest first when dates permit,
+Keep each client project separate. When several client projects are listed under one dated
+employment or role, give each its shared period unless the project has its own dates.
+Keep current end dates as Present, including after full calendar dates. Sort newest first when dates permit,
 otherwise retain source order. Use null for absent contacts and empty strings or lists for other missing fields.
 An absent optional project overview, education, achievements or total experience is expected. Report other gaps and confidence from 0 to 1.
 Output a bare JSON object, without Markdown fences or commentary. Include exactly these keys:
@@ -492,6 +494,80 @@ def overview_records(projects, source):
     return resolved
 
 
+_TIMELINE_LABEL = re.compile(r"(?:(?:employment|assignment|project|role)\s+)?(?:period|duration|dates)\s*[:|]", re.I)
+_TIMELINE_BOUNDARY = re.compile(
+    r"(?:employer|company|organi[sz]ation)\s*[:|]|(?:education(?:al qualifications)?|certifications?|"
+    r"achievements|professional experience|employment history|work experience)\s*:?$", re.I)
+
+
+def project_timelines(projects, text):
+    """Bind dated headings to their client entries before matching extracted projects."""
+    lines = [line.replace("**", "").strip(" #*|\t") for line in text.splitlines() if line.strip()]
+    headings = {}
+    periods = {}
+    for i, line in enumerate(lines):
+        heading = re.sub(r"^(?:[-*•\uf000-\uf8ff]|o\s|\d+[.)])\s*", "", line, flags=re.I)
+        heading = re.sub(r"^(?:client|customer|project)(?: name| title)?\s*[:|–—-]\s*", "", heading, flags=re.I)
+        matches = []
+        for j, project in enumerate(projects):
+            names = (project.organization_name, project.project_title)
+            if any(name and re.match(re.escape(name) + r"(?:$|\s*[(|:]|\s+[-–—])", heading, re.I)
+                   for name in names):
+                matches.append(j)
+        if matches:
+            headings[i] = matches
+        date = DATE_RANGE.search(line)
+        if date and (_TIMELINE_LABEL.match(line) or DATE_RANGE.fullmatch(line)
+                     or (not line[date.end():].strip(" )|") and len(line[:date.start()].split()) <= 10
+                         and not re.match(r"^[-•\uf000-\uf8ff]", line))):
+            periods[i] = date[0]
+        elif _TIMELINE_LABEL.fullmatch(line) and i + 1 < len(lines):
+            if date := DATE_RANGE.match(lines[i + 1]):
+                periods[i] = date[0]
+
+    # A date on or immediately below a client heading belongs to that client.
+    # Other dated headings open a parent period for the client entries below.
+    local = {}
+    parents = {}
+    boundaries = {i for i, line in enumerate(lines) if _TIMELINE_BOUNDARY.match(line)}
+    for i, period in periods.items():
+        if i and i - 1 in periods and _TIMELINE_LABEL.fullmatch(lines[i - 1]):
+            continue
+        owner = next((k for k in range(i, -1, -1) if k in headings), None)
+        # Role and title metadata can sit between a client heading and its dates.
+        # An intervening employer name or responsibility starts a different context.
+        date_in_header = False
+        if owner is not None and (_TIMELINE_LABEL.match(lines[i]) or DATE_RANGE.fullmatch(lines[i])):
+            roles = {projects[j].role.casefold() for j in headings[owner]}
+            date_in_header = all(
+                row.casefold() in roles or re.match(r"(?:project(?: name| title)?|title|role|position)\s*[:|]", row, re.I)
+                for row in lines[owner + 1:i]
+            )
+        if i == owner or date_in_header:
+            local[owner] = period
+        else:
+            parents[i] = period
+            boundaries.add(i)
+
+    candidates = [[] for _ in projects]
+    active = None
+    for i in range(len(lines)):
+        if i in boundaries:
+            active = parents.get(i)
+        if i not in headings:
+            continue
+        end = next((k for k in range(i + 1, len(lines)) if k in headings or k in boundaries), len(lines))
+        evidence = " ".join(" ".join(lines[i:end]).casefold().split())
+        for j in headings[i]:
+            project = projects[j]
+            score = sum(" ".join(duty.casefold().split()) in evidence for duty in project.responsibilities if duty)
+            candidates[j].append((score, local.get(i, active)))
+    for options in candidates:
+        best = max((score for score, _ in options), default=0)
+        dates = {period for score, period in options if score == best}
+        yield dates.pop() if len(dates) == 1 else None
+
+
 def recover_project_metadata(resume, source):
     readings = [list(project_blocks(resume.projects, text)) for text in (source.pdf_text, source.text)]
     records = overview_records(resume.projects, source)
@@ -516,6 +592,7 @@ def recover_project_metadata(resume, source):
                 if len(names) == 1:
                     project.organization_name = names.pop()
                 break
+    timelines = list(zip(*(project_timelines(resume.projects, text) for text in (source.pdf_text, source.text))))
     for index, project in enumerate(resume.projects):
         titles, durations = set(), {}
         for blocks in readings:
@@ -563,7 +640,10 @@ def recover_project_metadata(resume, source):
         if (not project.project_title or project.descriptive_title) and len(titles) == 1:
             project.project_title = titles.pop()
             project.descriptive_title = False
-        if not DATE_RANGE.search(project.duration) and len(durations) == 1:
+        timeline = next((period for period in timelines[index] if period), None)
+        if timeline:
+            project.duration = timeline
+        elif not DATE_RANGE.search(project.duration) and len(durations) == 1:
             project.duration = next(iter(durations.values()))
 
 

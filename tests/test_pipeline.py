@@ -176,6 +176,30 @@ class PipelineTests(unittest.TestCase):
             "Mar 2025 - Mar 2026", "Mar 2025 - Present", "Mar 2025 - Mar 2026"])
         for i, month in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1):
             self.assertEqual(display_duration(f"{i:02}/2025 to 2026-{i:02}"), f"{month} 2025 - {month} 2026")
+        for start in ("23/08/2024", "2024-08-23", "23rd August 2024", "August 23, 2024", "Aug2024"):
+            with self.subTest(start=start):
+                self.assertEqual(display_duration(f"{start} to Current"), "Aug 2024 - Present")
+
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_shared_employment_dates_survive_client_split(self, gateway):
+        entries = [("Retail Co", "Built retail dashboards."), ("Bank Co", "Moved historical records."),
+                   ("Utility Co", "Designed billing extracts."), ("Retail Co", "Reviewed historical invoices.")]
+        self.data["projects"] = [dict(self.data["projects"][0], organization_name=name,
+                                      project_title=duty.split()[1].title() + " Analysis",
+                                      duration="", responsibilities=[duty]) for name, duty in entries]
+        gateway.return_value = router_json(self.data)
+        source = SourceDocument("Employment history\nConsulting Firm\nPeriod: 23/08/2024 - Till Date\n"
+                                "- Retail Co\nBuilt retail dashboards.\n- Bank Co\n"
+                                "Project dates: Oct2024 - Feb2025\nMoved historical records.\n"
+                                "- Utility Co\nDesigned billing extracts.\nEarlier Firm\n"
+                                "Period: Oct2023 - July2024\no Retail Co – Reviewed historical invoices.", [])
+        data = CoforgeResumeSchema.model_validate(extract_source(source))
+        self.assertEqual([p.organization_name for p in data.projects], [name for name, _ in entries])
+        doc = Document(populate_coforge_document(data, MASTER, self.folder / "shared-period.docx"))
+        self.assertEqual([t.rows[2].cells[1].text for t in doc.tables if len(t.rows) >= 5
+                          and t.rows[2].cells[0].text.strip() == "Duration"],
+                         ["Aug 2024 - Present", "Oct 2024 - Feb 2025", "Aug 2024 - Present",
+                          "Oct 2023 - Jul 2024"])
 
     @patch("resume_automation.extraction.call_coforge_ai_studio")
     def test_source_names_awards_degrees_and_contacts_in_generated_resume(self, gateway):
