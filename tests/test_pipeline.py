@@ -463,7 +463,11 @@ class PipelineTests(unittest.TestCase):
         expected = [f"Overview for Org {number}." for number in range(8, 0, -1)]
         gateway.return_value = router_json(self.data)
         self.conversion.document.export_to_markdown.return_value = "Tables lost during conversion"
-        data = extract_source(load_source_with_docling(source_file))
+        with patch("resume_automation.extraction.request_captions") as captions:
+            data = extract_source(load_source_with_docling(source_file))
+            captions.assert_not_called()
+        self.assertEqual([p["project_title"] for p in data["projects"]],
+                         [f"Project {number}" for number in range(8, 0, -1)])
         doc = Document(populate_coforge_document(data, MASTER, self.folder / "recovered.docx"))
         self.assertEqual([t.rows[1].cells[-1].text for t in doc.tables[3:]], expected)
 

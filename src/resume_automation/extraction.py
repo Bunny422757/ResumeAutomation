@@ -454,6 +454,10 @@ def overview_records(projects, source):
 def recover_project_metadata(resume, source):
     readings = [list(project_blocks(resume.projects, text)) for text in (source.pdf_text, source.text)]
     records = overview_records(resume.projects, source)
+    # A transposed Word table can retain explicit project names even when the
+    # Markdown reading loses every column. Use only uniquely matched records.
+    if source.tables:
+        readings.append([record.text if record in source.tables else "" for record in records])
     for index, project in enumerate(resume.projects):
         titles, durations = set(), {}
         for blocks in readings:
