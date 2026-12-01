@@ -1,0 +1,7 @@
+# Replace the domain and password hash using the deployment guide.
+YOUR-NAME.duckdns.org {
+    basic_auth {
+        resumeadmin REPLACE_WITH_PASSWORD_HASH
+    }
+    reverse_proxy 127.0.0.1:8000
+}

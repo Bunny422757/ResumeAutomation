@@ -6,6 +6,8 @@ The browser-based Studio accepts one to five resumes per batch. Each file is pro
 
 ## Contents
 
+For an Oracle Cloud Always Free deployment, see the [step-by-step deployment guide](deploy/oracle/README.md).
+
 - [Get started on Windows](#get-started-on-windows)
 - [Use Studio](#use-studio)
 - [Supported files and limits](#supported-files-and-limits)
