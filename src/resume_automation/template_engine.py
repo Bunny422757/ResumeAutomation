@@ -10,7 +10,7 @@ from docx.oxml.ns import qn
 from docx.shared import Pt
 from docx.table import Table, _Cell
 
-from .presentation import display_duration, display_resume, without_contacts
+from .presentation import display_duration, display_resume, project_date_key, without_contacts
 from .schema import CoforgeResumeSchema
 
 SECTION_GAP = Pt(24)
@@ -224,6 +224,7 @@ def populate_coforge_document(data, template_path, output_path, *, additional_de
         if any((p.organization_name, p.project_title, p.role, display_duration(p.duration), p.description))
         or any(_items(p.responsibilities))
     ]
+    resume.projects.sort(key=lambda project: project_date_key(project.duration), reverse=True)
     additional_details = without_contacts(data, list(additional_details))
     output = Path(output_path)
     if Path(template_path).resolve() == output.resolve():

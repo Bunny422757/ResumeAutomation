@@ -124,14 +124,14 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([(p.text, p.runs[0].bold) for p in skills],
                          [("Languages", True), ("Python", False)])
         master = Document(MASTER).tables[3]
-        for i, tbl in enumerate(doc.tables[3:]):
-            self.assertEqual(tbl.cell(0, 0).text, "Name of the Project/Organization: Org " + str(3-i))
+        for tbl, org in zip(doc.tables[3:], (3, 1, 2)):
+            self.assertEqual(tbl.cell(0, 0).text, "Name of the Project/Organization: Org " + str(org))
             self.assertEqual(tbl.rows[4].cells[-1].paragraphs[0].style.name, "List Paragraph")
             for xpath in ("./w:tblPr", "./w:tblGrid", "./w:tr/w:tc/w:tcPr"):
                 self.assertEqual([etree.tostring(e) for e in tbl._tbl.xpath(xpath)],
                                  [etree.tostring(e) for e in master._tbl.xpath(xpath)])
-        self.assertEqual(doc.tables[4].rows[2].cells[1].text, "")
-        self.assertEqual(doc.tables[4].rows[2].cells[-1].text, "Project 2")
+        self.assertEqual(doc.tables[5].rows[2].cells[1].text, "")
+        self.assertEqual(doc.tables[5].rows[2].cells[-1].text, "Project 2")
 
     def test_empty_header_footer_layout_tables_are_removed(self):
         template = Document(MASTER)
@@ -154,11 +154,19 @@ class PipelineTests(unittest.TestCase):
         self.data["projects"][1].update(role="Consultant | Banking", duration="Sept. 2021 to current")
         self.data["projects"][2].update(duration="2019-2021")
         doc = Document(populate_coforge_document(self.data, MASTER, self.folder / "roles.docx"))
-        for table, role, dates in zip(doc.tables[3:], ["Developer, HSN Tech Solutions", "Consultant | Banking", "Engineer"],
-                                      ["Mar 2016 - Sep 2017", "Sep 2021 - Present", ""]):
+        for table, role, dates in zip(doc.tables[3:], ["Consultant | Banking", "Engineer", "Developer, HSN Tech Solutions"],
+                                      ["Sep 2021 - Present", "", "Mar 2016 - Sep 2017"]):
             self.assertEqual(table.rows[3].cells[-1].text, role)
             self.assertEqual(table.rows[2].cells[1].text, dates)
-        self.assertEqual(doc.tables[3].rows[1].cells[-1].text, "Delivered reports for Org 3 in Banking.")
+        self.assertEqual(doc.tables[5].rows[1].cells[-1].text, "Delivered reports for Org 3 in Banking.")
+
+    def test_projects_ordered_by_end_date_with_undated_last(self):
+        durations = ["2020 - 2022", "Jan 2023 - Present", "03/2021 - 04/2022", "", "2024"]
+        self.data["projects"] = [dict(self.data["projects"][0], organization_name=str(i), duration=duration)
+                                 for i, duration in enumerate(durations)]
+        doc = Document(populate_coforge_document(self.data, MASTER, self.folder / "ordered.docx"))
+        self.assertEqual([table.cell(0, 0).text for table in doc.tables[3:]],
+                         [f"Name of the Project/Organization: {i}" for i in (1, 4, 2, 0, 3)])
 
     @patch("resume_automation.extraction.call_coforge_ai_studio")
     def test_source_date_ranges_and_candidate_filename(self, gateway):
@@ -198,7 +206,7 @@ class PipelineTests(unittest.TestCase):
         doc = Document(populate_coforge_document(data, MASTER, self.folder / "shared-period.docx"))
         self.assertEqual([t.rows[2].cells[1].text for t in doc.tables if len(t.rows) >= 5
                           and t.rows[2].cells[0].text.strip() == "Duration"],
-                         ["Aug 2024 - Present", "Oct 2024 - Feb 2025", "Aug 2024 - Present",
+                         ["Aug 2024 - Present", "Aug 2024 - Present", "Oct 2024 - Feb 2025",
                           "Oct 2023 - Jul 2024"])
 
     @patch("resume_automation.extraction.call_coforge_ai_studio")

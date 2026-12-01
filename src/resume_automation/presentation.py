@@ -16,6 +16,36 @@ CURRENT = r"(?:present|current|ongoing|now|(?:till|to) date)"
 DATE_RANGE = re.compile(rf"(?<!\w)({DATE})\s*(?:[-–—]|\bto\b|\buntil\b)\s*({DATE}|{CURRENT})(?!\w)", re.I)
 
 
+def project_date_key(value):
+    """Sort by latest end date, then start date; unknown dates come last."""
+    token = rf"(?:{DATE}|{YEAR}|{CURRENT})"
+    parts = re.findall(rf"(?<!\w){token}(?!\w)", value, re.I)
+
+    def date(part):
+        if re.fullmatch(CURRENT, part, re.I):
+            return (9999, 12, 31)
+        numbers = re.findall(r"\d+", part)
+        word = re.search(MONTH_WORD, part, re.I)
+        if word:
+            year = int(numbers[-1])
+            year += (1900 if year >= 69 else 2000) if year < 100 else 0
+            month = next(i for i, name in enumerate(MONTHS, 1)
+                         if name.lower().startswith(word[0][:3].lower()))
+            day = int(numbers[0]) if len(numbers) > 1 else 0
+        elif len(numbers) == 1:
+            year, month, day = int(numbers[0]), 0, 0
+        elif len(numbers[0]) == 4:
+            year, month = map(int, numbers[:2])
+            day = int(numbers[2]) if len(numbers) > 2 else 0
+        else:
+            year, month = int(numbers[-1]), int(numbers[-2])
+            day = int(numbers[0]) if len(numbers) > 2 else 0
+        return year, month, day
+
+    dates = [date(part) for part in parts]
+    return (dates[-1], dates[0]) if dates else ((0, 0, 0), (0, 0, 0))
+
+
 def display_duration(value):
     match = DATE_RANGE.search(value)
     if not match:
