@@ -71,11 +71,6 @@
         </div>
       </section>
       <div class="wrap body">
-        <ol class="steps" aria-label="Conversion steps">
-          <li aria-current="step"><b>1</b> Upload</li>
-          <li><b>2</b> Process</li>
-          <li><b>3</b> Results</li>
-        </ol>
         <div class="columns">
           <section class="card editor" aria-labelledby="stage-title">
             <h2 id="stage-title" tabindex="-1">Upload resumes</h2>
@@ -105,12 +100,9 @@
               </button>
             </div>
             <div id="processing" hidden>
-              <progress
-                id="progress"
-                max="5"
-                value="0"
-                aria-label="Processed resumes"
-              ></progress>
+              <div class="loading-bar" role="progressbar" aria-label="Resume conversion in progress">
+                <div class="loading-bar-indicator"></div>
+              </div>
               <p id="progress-label" role="status"></p>
             </div>
             <div id="results" hidden>

@@ -227,9 +227,9 @@ class PipelineTests(unittest.TestCase):
         for gap in gaps:
             self.assertEqual(gap._p.getprevious().tag, qn("w:tbl"))
             self.assertEqual(gap._p.getnext().tag, qn("w:tbl"))
-            self.assertEqual(gap.paragraph_format.line_spacing.pt, 12)
+            self.assertEqual(gap.paragraph_format.line_spacing.pt, 24)
         heading, = [p for p in doc.paragraphs if p.text == "Project Experience"]
-        self.assertEqual(heading.paragraph_format.space_before.pt, 12)
+        self.assertEqual(heading.paragraph_format.space_before.pt, 24)
         self.assertEqual([p.text for p in skills], ["Sales Cloud", "AWS (EC2, S3)"])
         self.assertTrue(category.runs[0].bold)
         self.assertIsNone(category._p.pPr.numPr)

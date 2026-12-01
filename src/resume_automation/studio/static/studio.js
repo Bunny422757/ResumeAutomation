@@ -34,11 +34,6 @@ function icon(name, className = "") {
 }
 
 function showStage(index, title, intro) {
-  document.querySelectorAll(".steps li").forEach((li, i) => {
-    li.classList.toggle("done", i < index);
-    if (i === index) li.setAttribute("aria-current", "step");
-    else li.removeAttribute("aria-current");
-  });
   ["upload", "processing", "results"].forEach((id, i) => {
     byId(id).hidden = i !== index;
   });
@@ -244,8 +239,6 @@ async function poll() {
       "You can refresh this page while your batch is running.",
     );
     count(data.completed, "Resumes converted", data.total);
-    byId("progress").max = data.total;
-    byId("progress").value = data.completed + data.failed;
     byId("progress-label").textContent =
       data.state === "queued"
         ? "Waiting for a conversion worker…"

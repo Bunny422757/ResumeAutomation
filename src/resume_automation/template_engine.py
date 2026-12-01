@@ -13,7 +13,7 @@ from docx.table import Table, _Cell
 from .presentation import display_duration, display_resume, without_contacts
 from .schema import CoforgeResumeSchema
 
-SECTION_GAP = Pt(12)
+SECTION_GAP = Pt(24)
 
 
 def _cell(table, row, column=0):
