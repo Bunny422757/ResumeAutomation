@@ -464,11 +464,18 @@ dd {
 .compact strong {
   font-size: 14px;
 }
+.review-note {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
 .body footer {
   border-top: 1px solid var(--line);
   margin-top: 36px;
   padding: 17px 0 22px;
   display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
   justify-content: space-between;
   color: var(--muted);
   font-size: 12px;

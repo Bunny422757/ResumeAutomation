@@ -214,6 +214,7 @@ function showResults(data) {
   const base = "/api/batches/" + data.id;
   byId("outputs").replaceChildren(...data.files.map((file) => resultRow(file, base)));
   byId("archive").hidden = !data.completed;
+  byId("review-note").hidden = !data.completed;
   if (data.completed) byId("archive").href = base + "/archive";
   else byId("archive").removeAttribute("href");
 }
