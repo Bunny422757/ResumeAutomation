@@ -1,16 +1,17 @@
-import re
 from hashlib import sha256
 from pathlib import Path
 from typing import TypedDict
 
 from langgraph.checkpoint.memory import InMemorySaver
+
+# pyrefly: ignore[missing-import]
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from .coverage import source_coverage
 from .extraction import extract_source, load_source_with_docling
 from .paths import MASTER_TEMPLATE, OUTPUT_DIR
-from .presentation import display_text, private_names
+from .presentation import resume_filename
 from .schema import CoforgeResumeSchema
 from .template_engine import populate_coforge_document
 from .validation import verify
@@ -24,10 +25,6 @@ class OrchestrationState(TypedDict, total=False):
     output_docx_path: str
     overviews_checked: bool
     coverage_issues: list[str]
-
-
-def _filename_part(value):
-    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", value).strip(" .")[:60]
 
 
 def build_graph(checkpointer=None, template_path=MASTER_TEMPLATE,
@@ -60,10 +57,7 @@ def build_graph(checkpointer=None, template_path=MASTER_TEMPLATE,
         if state.get("coverage_issues"):
             raise ValueError("Resolve the reported source omissions before generating the document.")
         data = CoforgeResumeSchema.model_validate(state["extracted_data"])
-        names = private_names(data)
-        role = next(filter(None, (display_text(p.role, names, role=True) for p in data.projects)), "")
-        filename = " - ".join(filter(None, (_filename_part(role), _filename_part(data.full_name),
-                                             "Coforge_Generated.docx")))
+        filename = resume_filename(data)
         key = sha256(config["configurable"]["thread_id"].encode()).hexdigest()[:16]
         dest = Path(output_dir).resolve() / key / filename
         populate_coforge_document(data, template_path, dest)

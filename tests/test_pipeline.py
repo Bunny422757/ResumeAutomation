@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from docx import Document
+from docx.oxml.ns import qn
 from huggingface_hub.errors import LocalEntryNotFoundError
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
@@ -23,16 +24,17 @@ from resume_automation.overviews import sections
 from resume_automation.paths import MASTER_TEMPLATE as MASTER
 from resume_automation.paths import resolve_input_path
 from resume_automation.pipeline import build_graph, verify
+from resume_automation.presentation import display_duration, resume_filename
 from resume_automation.schema import CoforgeResumeSchema
 from resume_automation.template_engine import populate_coforge_document
 
 
 def payload():
     projects = [dict(organization_name=f"Org {i}", project_title=f"Project {i}", descriptive_title=False,
-                     role="Engineer", duration=f"January 202{i}", description="Reviewed data.",
+                     role="Engineer", duration=f"January 202{i} to March 202{i}", description="Reviewed data.",
                      responsibilities=["Checked records."]) for i in (3, 2, 1)]
     return dict(full_name="Test Candidate", private_names=[], email="candidate@example.org", phone="555-0102", profile_summary=["Builds tools."],
-                technical_skills={"Languages": ["Python"]}, education=[], certifications=["Certificate A"],
+                technical_skills={"Languages": ["Python"]}, education=[], achievements=[], total_experience="", certifications=["Certificate A"],
                 projects=projects, missing_sections=[], confidence_score=0.9)
 
 
@@ -49,9 +51,12 @@ class PipelineTests(unittest.TestCase):
         legacy = self.folder / "legacy.doc"
         legacy.touch()
         self.assertEqual(discover(other), [other])
-        self.assertEqual(discover(self.folder), sorted([self.source, other]))
+        self.assertEqual(discover(self.folder), sorted([self.source, other, legacy]))
+        self.assertEqual(discover(legacy), [legacy])
+        unknown = self.folder / "unknown.bin"
+        unknown.touch()
         with self.assertRaisesRegex(ValueError, "Unsupported resume"):
-            discover(legacy)
+            discover(unknown)
         with self.assertRaisesRegex(ValueError, "does not exist"):
             discover(self.folder / "missing.pdf")
 
@@ -84,7 +89,7 @@ class PipelineTests(unittest.TestCase):
                 sys, "argv", ["batch_run.py", "--inputs", str(self.source), "--approve-all"]
         ), redirect_stdout(StringIO()):
             self.assertEqual(main(), 0)
-        generated, = target.glob("*/*Generated.docx")
+        generated, = target.glob("*/Test Candidate - Engineer.docx")
         self.assertEqual(len(Document(generated).tables[3:]), len(self.data["projects"]))
         self.assertTrue((target / "checkpoints.sqlite").is_file())
 
@@ -149,19 +154,82 @@ class PipelineTests(unittest.TestCase):
         self.data["projects"][1].update(role="Consultant | Banking", duration="Sept. 2021 to current")
         self.data["projects"][2].update(duration="2019-2021")
         doc = Document(populate_coforge_document(self.data, MASTER, self.folder / "roles.docx"))
-        for table, role, dates in zip(doc.tables[3:], ["Developer", "Consultant", "Engineer"],
-                                      ["March 2016 – September 2017", "September 2021 – Present", "2019 – 2021"]):
+        for table, role, dates in zip(doc.tables[3:], ["Developer, HSN Tech Solutions", "Consultant | Banking", "Engineer"],
+                                      ["Mar 2016 - Sep 2017", "Sep 2021 - Present", ""]):
             self.assertEqual(table.rows[3].cells[-1].text, role)
             self.assertEqual(table.rows[2].cells[1].text, dates)
         self.assertEqual(doc.tables[3].rows[1].cells[-1].text, "Delivered reports for Org 3 in Banking.")
 
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_source_date_ranges_and_candidate_filename(self, gateway):
+        for project in self.data["projects"]:
+            project["duration"] = ""
+        self.data["projects"][0]["role"] = "Sr. Performance Lead Consultant"
+        self.data["full_name"] = 'Test: Candi?date'
+        gateway.return_value = router_json(self.data)
+        source = SourceDocument("Client: Org 1\nPeriod:\nMar'25 to March 2026\n"
+                                "Client: Org 2\nDuration: 2025-03 - ongoing\n"
+                                "Client: Org 3 (03/2025 to 03/2026)", [])
+        data = CoforgeResumeSchema.model_validate(extract_source(source))
+        self.assertEqual(resume_filename(data), "Test Candidate - Performance Lead.docx")
+        self.assertEqual([display_duration(p.duration) for p in data.projects], [
+            "Mar 2025 - Mar 2026", "Mar 2025 - Present", "Mar 2025 - Mar 2026"])
+        for i, month in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1):
+            self.assertEqual(display_duration(f"{i:02}/2025 to 2026-{i:02}"), f"{month} 2025 - {month} 2026")
+
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_source_names_awards_degrees_and_contacts_in_generated_resume(self, gateway):
+        self.data["projects"] = [self.data["projects"][0]]
+        self.data["projects"][0].update(organization_name="Banking Client",
+                                        responsibilities=["Supported VISA, Mastercard, PULSE and Ethoca."])
+        self.data["profile_summary"].append("candidate@example.org")
+        self.data["education"] = ["Class XII"]
+        self.data["total_experience"] = "13.5 years"
+        gateway.return_value = router_json(self.data)
+        source = SourceDocument(
+            "Project Title: Project 3\nClient: Citi Bank\nResponsibilities\n"
+            "- Supported VISA, Mastercard, PULSE and Ethoca.\n"
+            "Professional Achievements/Awards\n- Earned the client excellence award.\n"
+            "Educational Qualifications\n- MCA (PG)\n- BCA (UG)\n- Class XII", [])
+        resume = CoforgeResumeSchema.model_validate(extract_source(source))
+        self.assertEqual(source_coverage(resume, source, repair=True), [])
+        resume.achievements.append("555 0102")
+        target = self.folder / "restored.docx"
+        doc = Document(populate_coforge_document(resume, MASTER, target))
+        self.assertIn("Citi Bank", doc.tables[3].cell(0, 0).text)
+        self.assertEqual(doc.tables[3].rows[4].cells[-1].text, "Supported VISA, Mastercard, PULSE and Ethoca.")
+        self.assertEqual(doc.tables[4].cell(1, 0).text, "Earned the client excellence award.")
+        self.assertEqual(doc.tables[5].cell(1, 0).text, "MCA (PG)\nBCA (UG)")
+        for text in ("Class XII", "candidate@example.org", "555 0102", "13.5 years"):
+            self.assertNotIn(text, doc.element.body.xml)
+
+        template = Document(MASTER)
+        table = template.add_table(rows=2, cols=1)
+        table.cell(0, 0).text = "Total Experience"
+        path = self.folder / "experience-template.docx"
+        template.save(path)
+        doc = Document(populate_coforge_document(resume, path, target))
+        self.assertEqual(doc.tables[4].cell(1, 0).text, "13.5 years")
+
     def test_reference_list_formatting(self):
-        self.data["profile_summary"] = ["Builds tools. Tests APIs."]
+        self.data["profile_summary"] = ["Career Objective", "Builds tools. Tests APIs.", "Professional Summary:",
+                                        "Sr.", "Worked as a Sr.", "Performance Lead."]
         self.data["technical_skills"] = {"Platforms": ["Sales Cloud, AWS (EC2, S3)"]}
         doc = Document(populate_coforge_document(self.data, MASTER, self.folder / "lists.docx"))
         summary = doc.tables[0].cell(1, 0).paragraphs[1:]
         category, *skills = doc.tables[1].cell(1, 0).paragraphs
-        self.assertEqual([p.text for p in summary], ["Builds tools.", "Tests APIs."])
+        self.assertEqual([p.text for p in summary], ["Builds tools.", "Tests APIs.", "Worked as a Sr. Performance Lead."])
+        for root in (doc.element.body, doc.styles.element):
+            self.assertFalse(root.xpath(".//w:tblHeader | .//w:cantSplit | .//w:keepNext | .//w:keepLines"
+                                        " | .//w:pageBreakBefore | .//w:br[@w:type='page']"))
+        gaps = [p for p in doc.paragraphs if not p.text.strip() and not p._p.xpath(".//w:drawing | .//w:pict")]
+        self.assertEqual(len(gaps), 4)  # Profile to skills, skills to certifications, and two project gaps.
+        for gap in gaps:
+            self.assertEqual(gap._p.getprevious().tag, qn("w:tbl"))
+            self.assertEqual(gap._p.getnext().tag, qn("w:tbl"))
+            self.assertEqual(gap.paragraph_format.line_spacing.pt, 12)
+        heading, = [p for p in doc.paragraphs if p.text == "Project Experience"]
+        self.assertEqual(heading.paragraph_format.space_before.pt, 12)
         self.assertEqual([p.text for p in skills], ["Sales Cloud", "AWS (EC2, S3)"])
         self.assertTrue(category.runs[0].bold)
         self.assertIsNone(category._p.pPr.numPr)
@@ -200,7 +268,39 @@ class PipelineTests(unittest.TestCase):
         self.data["profile_summary"].append("Degree A")
         doc = Document(populate_coforge_document(self.data, MASTER, self.folder / "blank.docx"))
         self.assertEqual(doc.tables[3].rows[1].cells[-1].text, "")
-        self.assertNotIn("Degree A", doc.element.body.xml)
+        self.assertEqual(doc.tables[-1].cell(1, 0).text, "Degree A")
+        self.assertNotIn("Degree A", doc.tables[0].cell(1, 0).text)
+        self.assertNotIn("Degree A", doc.tables[2].cell(1, 0).text)
+
+    def test_empty_sections_disappear_after_display_cleanup(self):
+        template = Document(MASTER)
+        for heading in ("Education", "Professional Achievements/Awards", "Total Experience", "Additional Project Details"):
+            template.add_table(rows=2, cols=1).cell(0, 0).text = heading
+        path = self.folder / "optional.docx"
+        template.save(path)
+        self.data.update(profile_summary=["Professional Summary:"], technical_skills={"Languages": [" "]},
+                         certifications=["candidate@example.org"], projects=[])
+        doc = Document(populate_coforge_document(self.data, path, self.folder / "sparse.docx"))
+        profile, = doc.tables
+        self.assertEqual(len(profile.rows), 1)
+        self.assertEqual(profile.cell(0, 0).text.strip(), self.data["full_name"])
+        self.assertFalse(any(p.text or not p._p.xpath(".//w:drawing | .//w:pict") for p in doc.paragraphs))
+
+    def test_missing_certifications_preserves_project_rows_and_generated_sections(self):
+        self.data.update(certifications=[], education=["Degree A"])
+        project = self.data["projects"][0]
+        project.update(description="", responsibilities=[])
+        empty_project = dict(organization_name="", project_title="", role="", duration="Unknown", responsibilities=[])
+        self.data["projects"] = [empty_project, project]
+        doc = Document(populate_coforge_document(self.data, MASTER, self.folder / "partial.docx"))
+        self.assertEqual([table.cell(0, 0).text.strip() for table in doc.tables], [
+            self.data["full_name"], "Technical Skills", "Name of the Project/Organization: Org 3",
+            "Educational Qualifications",
+        ])
+        self.assertEqual(doc.tables[2].rows[1].cells[0].text, "Description")
+        self.assertEqual(doc.tables[2].rows[1].cells[-1].text, "")
+        self.assertEqual(doc.tables[2].rows[4].cells[-1].text, "")
+        self.assertEqual(doc.tables[-1].cell(1, 0).text, "Degree A")
 
     def test_education_evidence_and_optional_template_table(self):
         self.data["education"] = ["Degree A"]
@@ -267,8 +367,22 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(all(p["descriptive_title"] for p in projects[:2]))
         self.assertEqual([p["organization"] for p in captions.call_args.args[0]], ["Org 3", "Org 2"])
         captions.return_value = ["Engineer", "Python"]
-        with self.assertRaisesRegex(ValueError, "invalid descriptive project caption"):
-            extract_source(SourceDocument(self.markdown, []))
+        source = SourceDocument(self.markdown, [])
+        result = extract_source(source)
+        self.assertEqual([p["project_title"] for p in result["projects"][:2]], ["", ""])
+        self.assertTrue(source.warnings)
+
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_optional_experience_returns_from_gateway_as_a_list(self, gateway):
+        for value, expected in [(["around 15 years"], "around 15 years"), (None, ""), ([], "")]:
+            with self.subTest(value=value):
+                gateway.return_value = router_json({**self.data, "total_experience": value})
+                self.assertEqual(extract_source(SourceDocument(self.markdown, []))["total_experience"], expected)
+        self.assertEqual(gateway.call_count, 3)
+        gateway.side_effect = [router_json({**self.data, "total_experience": ["3 years", "5 years"]}),
+                               router_json(self.data)]
+        self.assertEqual(extract_source(SourceDocument(self.markdown, []))["total_experience"], "")
+        self.assertIn("total_experience", gateway.call_args.args[0])
 
     def test_automatic_and_repeat(self):
         extractor = Mock(return_value=self.data)
@@ -290,13 +404,13 @@ class PipelineTests(unittest.TestCase):
         extractor.assert_called_once()
 
     def test_persistent_review(self):
-        self.data["projects"][1]["duration"] = "January 2023"  # belongs to another project
+        self.data["projects"][1]["duration"] = "January 2023 to March 2023"  # belongs to another project
         database = str(self.folder / "state.sqlite")
         with SqliteSaver.from_conn_string(database) as saver:
             graph = build_graph(saver, MASTER, self.folder, lambda _: self.data)
             status = process(graph, self.source)
             self.assertTrue(status.startswith("Review "), status)
-            self.assertEqual(list(self.folder.rglob("*Generated.docx")), [])
+            self.assertEqual(list(self.folder.rglob("Test Candidate - Engineer.docx")), [])
         with SqliteSaver.from_conn_string(database) as saver:
             graph = build_graph(saver, MASTER, self.folder)
             config = {"configurable": {"thread_id": status.split()[1]}}
@@ -503,7 +617,7 @@ class PipelineTests(unittest.TestCase):
         extractor = Mock(return_value=self.data)
         graph = build_graph(template_path=MASTER, output_dir=self.folder, extractor=extractor)
         status = process(graph, self.source, True)
-        key = sha256(b"coforge-v6\0" + self.source.read_bytes()).hexdigest()
+        key = sha256(b"coforge-v7\0" + self.source.read_bytes()).hexdigest()
         config = {"configurable": {"thread_id": key}}
         graph.update_state(config, {"overviews_checked": False}, as_node="generate")
         self.assertEqual(process(graph, self.source, True), status)
@@ -551,7 +665,7 @@ class PipelineTests(unittest.TestCase):
         reviewed["projects"][0]["description"] = "Claims"
         result = graph.invoke(Command(resume={"approved": True, "corrected_payload": reviewed}), config)
         self.assertTrue(result["__interrupt__"])
-        self.assertFalse(list(self.folder.rglob("*Generated.docx")))
+        self.assertFalse(list(self.folder.rglob("Test Candidate - Engineer.docx")))
         reviewed["projects"][0]["description"] = "Claims processing."
         result = graph.invoke(Command(resume={"approved": True, "corrected_payload": reviewed}), config)
         doc = Document(result["output_docx_path"])

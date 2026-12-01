@@ -5,8 +5,12 @@ from pathlib import Path
 
 from ..paths import MASTER_TEMPLATE, OUTPUT_DIR
 
-BATCH_SIZE = 5
-FORMATS = {".docx", ".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp"}
+MAX_BATCH_SIZE = 5
+TEXT_FORMATS = {".txt", ".md", ".html", ".htm"}
+WRITER_FORMATS = {".doc", ".odt", ".rtf"}
+FORMATS = TEXT_FORMATS | WRITER_FORMATS | {
+    ".docx", ".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp", ".gif",
+}
 MIB = 1024 * 1024
 
 
@@ -50,4 +54,4 @@ class Settings:
 
     @property
     def body_limit(self):
-        return (self.file_mb * BATCH_SIZE + 1) * MIB
+        return (self.file_mb * MAX_BATCH_SIZE + 1) * MIB

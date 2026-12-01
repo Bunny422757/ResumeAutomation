@@ -1,1 +1,1 @@
-"""Five-resume batch application."""
+"""Resume batch application."""

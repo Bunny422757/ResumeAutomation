@@ -10,9 +10,9 @@ import pypdfium2 as pdfium
 from flask import Flask, jsonify, request, send_file
 from werkzeug.exceptions import HTTPException
 
-from .config import BATCH_SIZE, FORMATS, Settings
+from .config import FORMATS, MAX_BATCH_SIZE, Settings
 from .store import Store
-from .uploads import BatchError, read_upload, require_five
+from .uploads import BatchError, batch_member_name, read_batch_upload, require_batch_size
 
 STATIC = Path(__file__).with_name("static")
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -77,7 +77,9 @@ def create_app(settings=None):
     @app.get("/api/session")
     def session():
         response = jsonify(
-            batchSize=BATCH_SIZE,
+            batchSize=MAX_BATCH_SIZE,
+            minBatchSize=1,
+            maxBatchSize=MAX_BATCH_SIZE,
             fileMB=settings.file_mb,
             extensions=sorted(FORMATS),
             retentionHours=settings.retention_hours,
@@ -101,10 +103,10 @@ def create_app(settings=None):
         except ValueError as exc:
             raise BatchError("Provide a UUID submission key.", 400) from exc
         files = request.files.getlist("files")
-        if set(request.files) != {"files"} or request.form:
-            raise BatchError("Upload five files using the files field.")
-        require_five(files)
-        uploads = [read_upload(f.filename, f.stream, settings.file_mb) for f in files]
+        if set(request.files) - {"files"} or request.form:
+            raise BatchError("Upload resumes using the files field.")
+        require_batch_size(files)
+        uploads = [read_batch_upload(f, settings.file_mb) for f in files]
         batch = store.submit(client, str(key), uploads)
         return jsonify(id=batch), 202, {"Location": f"/api/batches/{batch}"}
 
@@ -130,13 +132,16 @@ def create_app(settings=None):
     def archive(batch):
         client = owner()
         info = store.status(batch, client)
-        if info["state"] != "complete":
-            raise BatchError("The batch is not ready to download.", 409)
+        if info["state"] not in ("complete", "partial"):
+            raise BatchError("No completed batch documents are available to download.", 409)
         buffer = BytesIO()
         with zipfile.ZipFile(buffer, "w") as output:
+            used = set()
             for file in info["files"]:
+                if file["error"]:
+                    continue
                 name, content = store.artifact(batch, client, file["slot"], preview=False)
-                output.writestr(name, content)
+                output.writestr(batch_member_name(file["slot"], name, used), content)
         buffer.seek(0)
         return send_file(
             buffer, mimetype="application/zip", download_name="Coforge resumes.zip", as_attachment=True

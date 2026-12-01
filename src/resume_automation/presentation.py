@@ -1,53 +1,76 @@
 import re
 
+from .schema import CoforgeResumeSchema
+
 MONTHS = "January February March April May June July August September October November December".split()
 MONTH_NUMBER = r"(?:0?[1-9]|1[0-2])"
 YEAR = r"(?:19|20)\d{2}"
-MONTH_WORD = "|".join(m[:3] + "(?:" + m[3:] + ")?" for m in MONTHS) + "|Sept"
-DATE = rf"(?:{MONTH_NUMBER}[/.-]{YEAR}|{YEAR}[-/]{MONTH_NUMBER}|(?:{MONTH_WORD})\.?[\s,'/-]+{YEAR}|{YEAR})"
+MONTH_WORD = "|".join(sorted({s for m in MONTHS for s in (m, m[:3])} | {"Sept"}, key=len, reverse=True))
+WORD_DATE = rf"(?:{MONTH_WORD})\.?[\s,’'/-]+(?:{YEAR}|\d{{2}})"
+DATE = rf"(?:{MONTH_NUMBER}[/.-]{YEAR}|{YEAR}[-/.]{MONTH_NUMBER}|{WORD_DATE})"
+CURRENT = r"(?:present|current|ongoing|now|(?:till|to) date)"
+DATE_RANGE = re.compile(rf"(?<!\w)({DATE})\s*(?:[-–—]|\bto\b|\buntil\b)\s*({DATE}|{CURRENT})(?!\w)", re.I)
 
 
 def display_duration(value):
-    match = re.fullmatch(rf"({DATE})(?:\s*(?:[-–—]|\bto\b)\s*({DATE}|present|current|ongoing|till date))?",
-                         value.strip(), re.I)
+    match = DATE_RANGE.search(value)
     if not match:
-        return value
+        return ""
 
     def endpoint(token):
-        year = re.search(YEAR, token)
-        if not year:
+        if re.fullmatch(CURRENT, token, re.I):
             return "Present"
-        month = (token[:year.start()] + token[year.end():]).strip(" ./,-'")
-        if not month:
-            return year.group()
+        parts = re.findall(r"[A-Za-z]+|\d+", token)
+        month, year = reversed(parts) if len(parts[0]) == 4 and parts[0].isdigit() else parts
+        if len(year) == 2:
+            year = ("19" if int(year) >= 69 else "20") + year
         name = MONTHS[int(month) - 1] if month.isdigit() else next(
             m for m in MONTHS if m.lower().startswith(month[:3].lower()))
-        return f"{name} {year.group()}"
+        return f"{name[:3]} {year}"
 
-    return " – ".join(endpoint(part) for part in match.groups() if part)
-
-
-def private_names(resume):
-    names = set(resume.private_names)
-    for project in resume.projects:
-        names.add(project.organization_name)
-        # Older payloads can contain an employer appended to the role.
-        suffix = re.search(r"(?:,\s*|\s+at\s+|\s+@\s+)([^,]*(?:technolog(?:y|ies)|solutions|"
-                           r"limited|ltd\.?|inc\.?|corp\.?|llc))\s*$", project.role, re.I)
-        if suffix:
-            names.add(suffix[1])
-    names = sorted({name.strip() for name in names if name.strip()}, key=len, reverse=True)
-    if names:
-        return re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, names)) + r")(?!\w)", re.I)
+    return " - ".join(endpoint(part) for part in match.groups())
 
 
-def display_text(value, names, *, role=False):
-    if not role or not names or not names.search(value):
-        return value.strip()
-    if names.fullmatch(value.strip()):
-        return ""
-    value = re.sub(r"\(\s*" + names.pattern + r"\s*\)", "", value, flags=re.I)
-    value = re.sub(r"(?:\s+(?:at|for|in)\s+|\s*[,|@–—-]\s*)" + names.pattern,
-                   "", value, flags=re.I)
-    value = names.sub("", value)
-    return " ".join(value.split()).strip(" ,|@–—-")
+def resume_filename(resume):
+    visible = display_resume(resume)
+    role = next((p.role for p in visible.projects if p.role.strip()), "")
+    role = re.split(r"\s+experience\s*:|\s*\(", role, maxsplit=1, flags=re.I)[0].strip(" –—-")
+    # Use the core lead title when the resume gives a consulting designation.
+    lead = re.fullmatch(r"(?:(?:Sr\.?|Senior)\s+)?(.+?\bLead)\s+Consultant", role, re.I)
+    if lead:
+        role = lead[1]
+
+    def clean(part):
+        part = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "", part)
+        return " ".join(part.split())[:100].strip(" .")
+
+    name = clean(visible.full_name) or "Candidate Profile"
+    stem = " - ".join(filter(None, (name, clean(role))))
+    # Windows also reserves device names followed by a period.
+    if re.match(r"^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", stem, re.I):
+        stem = "_" + stem
+    return stem + ".docx"
+
+
+def without_contacts(resume, value):
+    patterns = [r"[\w.+%-]+@[\w.-]+\.[A-Za-z]{2,}"]
+    digits = re.sub(r"\D", "", resume.phone or "")
+    if digits:
+        patterns.append(r"(?<!\d)\+?" + r"[\s().-]*".join(digits) + r"(?!\d)")
+    contact = re.compile("|".join(patterns), re.I)
+
+    def clean(value):
+        if isinstance(value, str):
+            return contact.sub("", value).strip()
+        if isinstance(value, list):
+            return [item for entry in value if (item := clean(entry))]
+        if isinstance(value, dict):
+            return {clean(k): clean(v) for k, v in value.items()}
+        return value
+
+    return clean(value)
+
+
+def display_resume(resume):
+    """Remove contact details repeated in narrative fields before publishing."""
+    return CoforgeResumeSchema.model_validate(without_contacts(resume, resume.model_dump(exclude={"email", "phone"})))

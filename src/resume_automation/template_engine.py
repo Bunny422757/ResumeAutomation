@@ -6,13 +6,14 @@ from tempfile import NamedTemporaryFile
 from zipfile import ZipFile
 
 from docx import Document
-from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt
 from docx.table import Table, _Cell
 
-from .presentation import display_duration, display_text, private_names
+from .presentation import display_duration, display_resume, without_contacts
 from .schema import CoforgeResumeSchema
+
+SECTION_GAP = Pt(12)
 
 
 def _cell(table, row, column=0):
@@ -86,53 +87,144 @@ def _remove_empty_header_footer_tables(doc):
                     table._tbl.getparent().remove(table._tbl)
 
 
-def _items(values, *, sentences=False):
+def _items(values):
     for value in values:
         # Collapse soft wraps while retaining explicit source bullet boundaries.
-        chunks = re.split(r"(?:^|\n)\s*[-*]\s+|[•●▪]|(?:^|\s)·(?=\S)", value)
+        chunks = re.split(r"(?:^|\n)\s*[-*]\s+|[•●▪➢]|(?:^|\s)·(?=\S)", value)
         for chunk in chunks:
             line = " ".join(chunk.split())
-            if sentences:
-                parts = re.split(r"(?<!\b[A-Z]\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<=[.!?])\s+(?=[A-Z])", line)
+            if line:
+                yield line
+
+
+_SUMMARY_LABEL = re.compile(
+    r"^\s*[#*•●▪➢-]*\s*(?:(?:career|professional) objective|objective|"
+    r"(?:(?:professional|profile|career|executive) )?summary)[* ]*(?:\s*[:.–—-]\s*|$)", re.I)
+
+
+def _summary_items(values):
+    cleaned = ("\n".join(_SUMMARY_LABEL.sub("", line.strip()) for line in value.splitlines()) for value in values)
+    pending = ""
+    for item in _items(cleaned):
+        item = _SUMMARY_LABEL.sub("", item).strip()
+        if not item or re.fullmatch(r"(?:Sr|Jr)\.?", item, re.I):
+            continue
+        item = pending + item
+        pending = ""
+        if re.search(r"\b(?:Sr|Jr)\.$", item, re.I):
+            pending = item + " "
+            continue
+        yield from re.split(r"(?<!\b[A-Z]\.)(?<!\bSr\.)(?<!\bJr\.)(?<!\be\.g\.)(?<!\bi\.e\.)"
+                            r"(?<=[.!?])\s+(?=[A-Z])", item)
+    if pending:
+        yield pending.strip()
+
+
+def _flow_layout(doc, has_projects):
+    # The template uses heading styles inside table cells. Clear pagination
+    # controls in both styles and body XML so Word and Writer can split rows.
+    for root in (doc.styles.element, doc.element.body):
+        for node in root.xpath(".//w:keepNext | .//w:keepLines | .//w:pageBreakBefore | .//w:cantSplit"
+                               " | .//w:tblHeader | .//w:br[@w:type='page'] | .//w:lastRenderedPageBreak"
+                               " | .//w:trHeight"):
+            node.getparent().remove(node)
+    for p in doc.paragraphs:
+        if p.text.strip().rstrip(":").casefold() == "project experience":
+            if has_projects:
+                p.paragraph_format.space_before = SECTION_GAP
             else:
-                parts = [line]
-            yield from (part.strip() for part in parts if part.strip())
+                p._p.getparent().remove(p._p)
+        elif not p.text.strip() and not p._p.xpath(".//w:drawing | .//w:pict | .//w:object | .//w:sectPr"):
+            p._p.getparent().remove(p._p)
+
+    # Adjacent Word tables need a paragraph between them for an external gap.
+    for table in doc.tables:
+        previous = table._tbl.getprevious()
+        if previous is not None and previous.tag == qn("w:tbl"):
+            gap = doc.add_paragraph()
+            table._tbl.addprevious(gap._p)
+            gap.paragraph_format.space_before = Pt(0)
+            gap.paragraph_format.space_after = Pt(0)
+            gap.paragraph_format.line_spacing = SECTION_GAP
 
 
-def check_rendered_content(path, resume, names):
+SECTION_FIELDS = {
+    "additional project details": "additional_details",
+    "education": "education",
+    "educational qualifications": "education",
+    "professional achievements/awards": "achievements",
+    "awards": "achievements",
+    "achievements": "achievements",
+    "professional achievements": "achievements",
+    "total experience": "total_experience",
+}
+
+
+def section_field(table):
+    if len(table.rows) == 2 and len(table.rows[1]._tr.tc_lst) == 1:
+        label = _cell(table, 0).text.strip().rstrip(":").casefold()
+        return SECTION_FIELDS.get(re.sub(r"\s*/\s*", "/", label))
+
+
+def section_values(resume, field, additional_details=()):
+    if field == "additional_details":
+        return additional_details
+    if field == "total_experience":
+        return [resume.total_experience] if resume.total_experience else []
+    return getattr(resume, field)
+
+
+def check_rendered_content(path, resume, expected_sections, additional_details=()):
     """Reopen the staged Word package and check the actual destination cells."""
     def check(label, actual, expected):
         if actual != expected:
             raise ValueError(f"Generated document failed content verification for {label}.")
 
+    doc = Document(path)
+    profile, *remaining = doc.tables
     tables = []
-    for table in Document(path).tables:
-        if _cell(table, 0).text.strip().casefold() == "education":
-            check("education", _cell(table, 1).text, "\n".join(resume.education))
+    found_sections = []
+    for table in remaining:
+        if field := section_field(table):
+            found_sections.append(field)
+            check(field, _cell(table, 1).text, "\n".join(section_values(resume, field, additional_details)))
         else:
             tables.append(table)
-    check("project table count", len(tables), 3 + len(resume.projects))
-    profile, skills, certs, *projects = tables
+    check("optional sections", sorted(found_sections), sorted(expected_sections))
+    check("section and project table count", len(tables),
+          bool(resume.technical_skills) + bool(resume.certifications) + len(resume.projects))
     check("candidate name", _cell(profile, 0).text.strip(), resume.full_name.strip())
-    check("profile summary", "\n".join(p.text for p in _cell(profile, 1).paragraphs[1:]),
-          "\n".join(_items(resume.profile_summary, sentences=True)))
-    check("technical skills", _cell(skills, 1).text,
-          "\n".join(v.strip() for k, vs in resume.technical_skills.items() for v in (k, *vs) if v.strip()))
-    check("certifications", _cell(certs, 1).text, "\n".join(v.strip() for v in resume.certifications if v.strip()))
-    for i, (table, project) in enumerate(zip(projects, resume.projects), 1):
+    summary = list(_summary_items(resume.profile_summary))
+    check("profile row count", len(profile.rows), 1 + bool(summary))
+    if summary:
+        check("profile summary", [p.text for p in _cell(profile, 1).paragraphs[1:]], summary)
+    remaining = iter(tables)
+    if resume.technical_skills:
+        check("technical skills", _cell(next(remaining), 1).text,
+              "\n".join(v for k, vs in resume.technical_skills.items() for v in (k, *vs) if v))
+    if resume.certifications:
+        check("certifications", _cell(next(remaining), 1).text, "\n".join(resume.certifications))
+    for i, (table, project) in enumerate(zip(remaining, resume.projects), 1):
         for row, col, label, value in (
             (0, 0, "organization", f"Name of the Project/Organization: {project.organization_name}".rstrip()),
             (1, 1, "description", " ".join(project.description.split())),
             (2, 1, "duration", display_duration(project.duration)),
             (2, 3, "title", project.project_title.strip()),
-            (3, 1, "role", display_text(project.role, names, role=True)),
+            (3, 1, "role", project.role.strip()),
             (4, 1, "responsibilities", "\n".join(_items(project.responsibilities))),
         ):
             check(f"project {i} {label}", _cell(table, row, col).text, value)
 
 
-def populate_coforge_document(data, template_path, output_path):
-    resume = CoforgeResumeSchema.model_validate(data)
+def populate_coforge_document(data, template_path, output_path, *, additional_details=()):
+    data = CoforgeResumeSchema.model_validate(data)
+    resume = display_resume(data)
+    resume.projects = [
+        p for p in resume.projects
+        if any((p.organization_name, p.project_title, p.role, display_duration(p.duration), p.description))
+        or any(_items(p.responsibilities))
+    ]
+    additional_details = without_contacts(data, list(additional_details))
     output = Path(output_path)
     if Path(template_path).resolve() == output.resolve():
         raise ValueError("Choose an output path distinct from the master template")
@@ -143,46 +235,74 @@ def populate_coforge_document(data, template_path, output_path):
     _remove_empty_header_footer_tables(doc)
     tables = []
     numbers = _bullets(doc)
+    sections = {}
     for table in doc.tables:
-        if _cell(table, 0).text.strip().casefold() == "education":
-            _fill(_cell(table, 1), ((item, "bullet") for item in resume.education), numbers)
+        if field := section_field(table):
+            sections[field] = table
         else:
             tables.append(table)
     profile, skills, certifications, master = tables
-    names = private_names(resume)
-
-    def visible(items):
-        return filter(None, (display_text(item, names) for item in items))
+    last_table = doc.tables[-1]._tbl
+    for field, heading in (("achievements", "Professional Achievements/Awards"),
+                           ("education", "Educational Qualifications"),
+                           ("additional_details", "Additional Project Details")):
+        if section_values(resume, field, additional_details) and field not in sections:
+            xml = deepcopy(certifications._tbl)
+            for paragraph in xml.xpath(".//w:p"):
+                paragraph.attrib.pop(qn("w14:paraId"), None)
+                paragraph.attrib.pop(qn("w14:textId"), None)
+            last_table.addnext(xml)
+            last_table = xml
+            sections[field] = Table(xml, certifications._parent)
+            _write(_cell(sections[field], 0).paragraphs[0], heading)
+    expected_sections = []
+    for field, table in sections.items():
+        values = section_values(resume, field, additional_details)
+        if values:
+            expected_sections.append(field)
+            _fill(_cell(table, 1), ((item, "bullet") for item in values), numbers)
+        else:
+            table._tbl.getparent().remove(table._tbl)
 
     _write(_cell(profile, 0).paragraphs[0], "  " + resume.full_name)
-    _fill(_cell(profile, 1), ((s, "bullet") for s in visible(_items(resume.profile_summary, sentences=True))), numbers, keep=1)
+    summary = list(_summary_items(resume.profile_summary))
+    if summary:
+        _fill(_cell(profile, 1), ((s, "bullet") for s in summary), numbers, keep=1)
+    else:
+        profile._tbl.remove(profile.rows[1]._tr)
     entries = []
     for category, items in resume.technical_skills.items():
-        category = display_text(category, names)
+        category = category.strip()
         if category:
             entries.append((category, "category"))
-        entries.extend((item, "skill") for item in visible(items))
-    _fill(_cell(skills, 1), entries, numbers)
-    _fill(_cell(certifications, 1), ((s, "bullet") for s in visible(resume.certifications)), numbers)
+        entries.extend((item, "skill") for item in items)
+    if entries:
+        _fill(_cell(skills, 1), entries, numbers)
+    else:
+        skills._tbl.getparent().remove(skills._tbl)
+    if resume.certifications:
+        _fill(_cell(certifications, 1), ((s, "bullet") for s in resume.certifications), numbers)
+    else:
+        certifications._tbl.getparent().remove(certifications._tbl)
 
     for index, project in enumerate(resume.projects):
         xml = deepcopy(master._tbl)
         if index:
-            master._tbl.addprevious(OxmlElement("w:p"))
             for paragraph in xml.xpath(".//w:p"):
                 paragraph.attrib.pop(qn("w14:paraId"), None)
                 paragraph.attrib.pop(qn("w14:textId"), None)
         master._tbl.addprevious(xml)
         table = Table(xml, master._parent)
         header = _cell(table, 0).paragraphs[0]
-        role = display_text(project.role, names, role=True)
+        role = project.role.strip()
         _write(header, f"Name of the Project/Organization: {project.organization_name}".rstrip())
-        for row, col, value in [(1, 1, display_text(" ".join(project.description.split()), names)),
+        for row, col, value in [(1, 1, " ".join(project.description.split())),
                                 (2, 1, display_duration(project.duration)),
-                                (2, 3, display_text(project.project_title, names)), (3, 1, role)]:
+                                (2, 3, project.project_title.strip()), (3, 1, role)]:
             _write(_cell(table, row, col).paragraphs[0], value)
-        _fill(_cell(table, 4, 1), ((s, "bullet") for s in visible(_items(project.responsibilities))), numbers)
+        _fill(_cell(table, 4, 1), ((s, "bullet") for s in _items(project.responsibilities)), numbers)
     master._tbl.getparent().remove(master._tbl)
+    _flow_layout(doc, bool(resume.projects))
     output.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output.parent, suffix=".tmp", delete=False) as temp:
         path = Path(temp.name)
@@ -195,7 +315,7 @@ def populate_coforge_document(data, template_path, output_path):
                 content = source.read(member)
                 member.date_time = (1980, 1, 1, 0, 0, 0)
                 target.writestr(member, content)
-        check_rendered_content(path, resume, names)
+        check_rendered_content(path, resume, expected_sections, additional_details)
         path.replace(output)
     finally:
         path.unlink(missing_ok=True)

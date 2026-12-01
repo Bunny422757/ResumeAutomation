@@ -2,9 +2,10 @@
 import re
 from dataclasses import dataclass
 
+
 from docx.table import _Cell
 
-from .presentation import display_duration
+from .presentation import DATE_RANGE, display_duration
 
 _OVERVIEW = re.compile(r"^(?:project\s+)?(?:overview|description|summary)\s*(?:[:|]\s*(.*)|$)", re.I)
 RESPONSIBILITIES = r"(?:(?:my|key|project) |roles?\s*(?:&|and)\s*)?responsibilities"
@@ -15,7 +16,8 @@ _NEXT_FIELD = re.compile(
     r"^(?:roles?\b|responsibilit|duties\b|achievements?\b|environment\b|technolog|tools\b|"
     r"duration\b|client\b|project\s*(?:name|title|\d|:)|team size\b|education\b|certification|"
     r"technical skills\b|work experience\b|professional experience\b|key skills\b|"
-    r"qualifications\b|professional summary\b|employment history\b|[-*•●▪]\s*|\d+[.)]\s)", re.I)
+    r"qualifications\b|professional summary\b|employment history\b|references?\b|"
+    r"page\s+\d+\s+of\s+\d+|[-*•●▪]\s*|\d+[.)]\s)", re.I)
 
 
 def _key(value):
@@ -32,10 +34,17 @@ def sections(text: str, responsibilities: frozenset[str] = frozenset()) -> list[
     """Split repeated metadata groups before reading overview paragraphs."""
     groups, lines, identities = [], [], set()
     has_overview = False
-    for raw in text.splitlines():
+    source_lines = text.splitlines()
+    for index, raw in enumerate(source_lines):
         line = raw.strip().strip("|").strip().replace("**", "").strip()
         content = line.lstrip("#").strip()
         identity = _IDENTITY.match(content)
+        if re.match(r"^\d+[.)]\s+", content) and any(
+            re.match(r"^\s*(?:technolog|& tools\b|tools\b|domain\s*:|project (?:overview|description)\b)",
+                     following, re.I) for following in source_lines[index + 1:index + 3]
+        ):
+            groups.append(lines)
+            lines, identities, has_overview = [], set(), False
         if identity:
             kind = "project" if "project" in identity[1].lower() else "client"
             if kind in identities or has_overview:
@@ -127,14 +136,17 @@ def match_sections(projects, records):
         org = contains(project.organization_name, header)
         title = not project.descriptive_title and contains(project.project_title, header)
         duties = sum(contains(b) for b in project.responsibilities if len(b.split()) >= 4)
-        if not (org or title or duties):
+        overview = bool(record.overview and project.description
+                        and _key(record.overview) == _key(project.description))
+        if not (org or title or duties or overview):
             return 0
         dates = re.findall(r"(?:duration|period|dates)\s*[:|]\s*([^|\n]+)", record.text, re.I)
         date = bool(project.duration) and (contains(project.duration) or any(
-            _key(display_duration(d)) == _key(display_duration(project.duration)) for d in dates))
+            DATE_RANGE.search(d) and display_duration(d) == display_duration(project.duration) for d in dates))
         if dates and project.duration and not date and not (title or duties):
             return 0
-        return 8 * int(title) + 6 * int(org) + 5 * int(date) + 4 * min(duties, 3) + int(contains(project.role))
+        return (16 * int(overview) + 8 * int(title) + 6 * int(org) + 5 * int(date)
+                + 4 * min(duties, 3) + int(contains(project.role)))
 
     scores = [[score(project, record) for record in records] for project in projects]
     for row in scores:

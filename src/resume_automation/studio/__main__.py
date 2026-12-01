@@ -7,7 +7,7 @@ from waitress import serve
 
 from ..extraction import configured_llm
 from .app import create_app
-from .config import Settings, executable
+from .config import Settings
 from .worker import serve_worker
 
 
@@ -25,7 +25,6 @@ def main():
         configured_llm()
         if not settings.template.is_file():
             parser.error("The configured Word template is missing.")
-        executable("SOFFICE_BIN", "soffice", "LibreOffice/program/soffice.com")
     try:
         if args.mode == "worker":
             serve_worker(settings, stop)

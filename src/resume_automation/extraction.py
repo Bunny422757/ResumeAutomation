@@ -13,9 +13,10 @@ import requests
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from langchain_core.language_models import LLM
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, ValidationError
 
 from .overviews import Section, match_sections, sections, word_sections
+from .presentation import DATE_RANGE, display_duration
 from .schema import CoforgeResumeSchema, Contract, ProjectBlock, SkillCategory, router_schema, split_skills
 
 API_URL = "https://quasarmarket.coforge.com/qag/llmrouter-api/v2/chat/completions"
@@ -28,7 +29,11 @@ Correct only unambiguous text-extraction errors such as missing spaces, broken w
 character mistakes. Preserve names, employers, clients, brands, certifications, acronyms and technical terms;
 do not paraphrase, omit, add facts or make uncertain corrections.
 Copy names, contacts, summary sentences, certifications, education entries and responsibility bullets in source order.
-Keep degrees, institutions and graduation years exclusively in education. Merge Technical Skills,
+Exclude heading labels from summary bullets and keep abbreviations such as Sr. with the role they qualify.
+Place undergraduate and postgraduate qualifications (including BCA and MCA), institutions and years
+in education. Exclude school-level qualifications throughout. Copy professional achievements and awards
+verbatim into achievements. Extract an explicitly stated total experience into total_experience.
+Keep email and mobile details exclusively in the contact fields. Merge Technical Skills,
 Key Skills, Core Competencies, Professional Skills, Tools & Technologies, Methodologies, Areas of Expertise,
 Primary Skills, Methods and Tools, and project environments into technical_skills. Use industry-standard
 categories such as Programming Languages, Databases, Cloud & DevOps and Methodologies & Frameworks.
@@ -39,18 +44,33 @@ into description. If absent or unclear return "". Never borrow responsibilities,
 Copy an explicitly named project title or explicit project heading verbatim and set descriptive_title false.
 Otherwise generate a concise 3 to 6-word Title Case noun phrase based only on that engagement's domain
 and responsibilities, and set descriptive_title true. Never substitute employers, roles or lists of tools.
-Use the named client over the employer for organization_name. Record employers, clients and engagement industry
-aliases in private_names. Extract the role without employer, client, location or industry suffixes.
+Use the named client over the employer for organization_name. Preserve actual client and organization names and domain terms exactly as written
+throughout, including role text. Never substitute generic labels. Return an empty private_names list.
 Check inline labels, table cells and side-column dates. The PDF text layer is another reading of the same
-resume. Emit each engagement once. Copy only dates explicitly tied to it. Sort newest first when dates permit,
+resume. Emit each engagement once. When Roles & Responsibilities and a numbered Major Project Summary describe
+the same work, build the project list from the numbered projects. Attach the corresponding responsibilities
+using the named client, product, domain and role as evidence. A role heading above a list of duties is not
+a second project. For the role field use the job title without the experience label or location.
+Copy only dates explicitly tied to that engagement. Sort newest first when dates permit,
 otherwise retain source order. Use null for absent contacts and empty strings or lists for other missing fields.
-An absent optional project overview or education is expected. Report other gaps and confidence from 0 to 1.
+An absent optional project overview, education, achievements or total experience is expected. Report other gaps and confidence from 0 to 1.
 Output a bare JSON object, without Markdown fences or commentary. Include exactly these keys:
-full_name, private_names, email, phone, profile_summary, technical_skills, certifications, education,
+full_name, private_names, email, phone, profile_summary, technical_skills, certifications, education, achievements, total_experience,
 projects, missing_sections, confidence_score. Return technical_skills as a list of {category, items}
 records. Each project has organization_name, project_title, descriptive_title, role, duration, description,
-responsibilities. Use arrays of strings for private_names, profile_summary, education, certifications,
+responsibilities. Use arrays of strings for private_names, profile_summary, education, achievements, certifications,
 responsibilities, items and missing_sections."""
+
+
+class GatewayOutputError(ValueError):
+    """A gateway reply cannot be used as a structured extraction."""
+
+
+def validation_paths(error):
+    known = (CoforgeResumeSchema.model_fields.keys() | ProjectBlock.model_fields.keys()
+             | SkillCategory.model_fields.keys())
+    return sorted({".".join(str(part) for part in item["loc"] if isinstance(part, int) or part in known)
+                   for item in error.errors(include_input=False)})
 
 
 @dataclass
@@ -71,7 +91,8 @@ def get_converter():
 _conversion_lock = Lock()
 
 
-_PDF_BULLET = re.compile(r"^(?:[\uf076\uf0a7\uf0b7•●▪◦⁃]|\d+[.)]|o(?=\s)|[-*–—−])\s*(.+)$")
+_PDF_BULLET = re.compile(r"^(?:[\uf076\uf0a7\uf0b7•●▪◦⁃➢]|o(?=\s)|[-*–—−])\s*(.+)$")
+_PDF_NUMBER = re.compile(r"^(\d+[.)])(?!\d|[xX]\b)\s*(\S.*)$")
 _PDF_HEADINGS = {
     "profilesummary", "professionalsummary", "careersummary", "executivesummary",
     "skill", "skills", "technicalskills", "keyskills", "coreskills",
@@ -80,11 +101,13 @@ _PDF_HEADINGS = {
     "projectoverview", "projectdescription", "overview", "description", "responsibilities",
     "keyresponsibilities", "duties", "achievements", "tools", "technologies",
     "methodology", "methodologies", "role", "client", "duration", "period", "position", "environment",
+    "majorprojectsummary", "rolesresponsibilities", "accolades",
 }
 _PDF_LABEL = re.compile(
     r"^(?:role|client(?: name)?|project(?: name| title)?|description|overview|"
     r"(?:(?:key|project) )?responsibilities|duties|achievements|duration|period|position|"
     r"environment|technical skills|key skills|tools(?:\s*(?:&|and)\s*technologies)?|"
+    r"project (?:description|overview|summary)|domain|technologies\s*(?:&|and)\s*tools|"
     r"methodologies|education|certifications?)\s*[:|]\s*",
     re.I,
 )
@@ -99,13 +122,19 @@ def _repair_pdf_bullet_wraps(text: str) -> str:
             lines.append("")
             current_bullet = None
             continue
+        numbered = _PDF_NUMBER.match(line)
+        if numbered:
+            lines.append(f"{numbered[1]} {numbered[2]}")
+            current_bullet = len(lines) - 1
+            continue
         bullet = _PDF_BULLET.match(line)
         if bullet:
             lines.append("• " + bullet[1].strip())
             current_bullet = len(lines) - 1
             continue
         heading = re.sub(r"[^a-z]", "", line.casefold())
-        if current_bullet is not None and heading not in _PDF_HEADINGS and not _PDF_LABEL.match(line):
+        if (current_bullet is not None and heading not in _PDF_HEADINGS and not _PDF_LABEL.match(line)
+                and not re.match(r"^[\w &/()-]{1,40}\s*:|^.{1,100}\bexperience\s*:", line, re.I)):
             lines[current_bullet] += " " + line
             continue
         lines.append(line)
@@ -151,6 +180,11 @@ def _load_pdf_without_docling(path: Path, model_error: Exception) -> SourceDocum
 
 
 def load_source_with_docling(path: Path) -> SourceDocument:
+    from .studio.config import TEXT_FORMATS, WRITER_FORMATS
+    from .studio.sources import load_source
+
+    if path.suffix.lower() in TEXT_FORMATS | WRITER_FORMATS:
+        return load_source(path.suffix.lower(), path.read_bytes())
     # Share local models across batch workers while gateway requests run concurrently.
     try:
         with _conversion_lock:
@@ -161,7 +195,6 @@ def load_source_with_docling(path: Path) -> SourceDocument:
             markdown = result.document.export_to_markdown()
     except Exception as exc:
         if isinstance(exc, ModuleNotFoundError) and exc.name == "docling":
-            from .studio.sources import load_source
             return load_source(path.suffix.lower(), path.read_bytes())
         if path.suffix.lower() != ".pdf" or not _is_missing_huggingface_model(exc):
             raise
@@ -247,11 +280,11 @@ class CustomLLM(LLM):
             choice = response.json()["choices"][0]
             message = choice["message"]
         except (ValueError, TypeError, KeyError, IndexError) as exc:
-            raise ValueError("Invalid structured response from Coforge AI Studio.") from exc
+            raise GatewayOutputError("Invalid structured response from Coforge AI Studio.") from exc
         if choice.get("finish_reason") not in (None, "stop"):
-            raise ValueError(f"Incomplete Coforge response ({choice['finish_reason']}).")
+            raise GatewayOutputError(f"Incomplete Coforge response ({choice['finish_reason']}).")
         if not isinstance(message, dict) or message.get("refusal") or not isinstance(message.get("content"), str):
-            raise ValueError("Coforge router did not provide structured content.")
+            raise GatewayOutputError("Coforge router did not provide structured content.")
         return message["content"]
 
 
@@ -318,12 +351,18 @@ def repair_titles(resume: CoforgeResumeSchema, source: SourceDocument) -> None:
                             "overview": project.description, "responsibilities": project.responsibilities,
                             "source": block or native})
     if pending:
-        titles = request_captions(engagements)
+        try:
+            titles = request_captions(engagements)
+        except (ValueError, requests.RequestException):
+            titles = []
         if len(titles) != len(pending):
-            raise ValueError("Router returned the wrong number of project captions.")
+            titles = [""] * len(pending)
         for project, title in zip(pending, titles):
             if invalid_title(title, project, skills) or not 3 <= len(title.split()) <= 6:
-                raise ValueError("Router returned an invalid descriptive project caption.")
+                project.project_title = ""
+                project.descriptive_title = False
+                source.warnings.append("Check the project title against the original resume.")
+                continue
             project.project_title = title.strip()
             project.descriptive_title = True
 
@@ -356,11 +395,6 @@ def project_blocks(projects, text):
                 break
             block.append(line)
         yield "\n".join(block)
-
-
-_MONTH = r"(?:Jan\w*|Feb\w*|Mar\w*|Apr\w*|May|Jun\w*|Jul\w*|Aug\w*|Sep\w*|Oct\w*|Nov\w*|Dec\w*)"
-_DATE = rf"(?:(?:{_MONTH}\.?[\s,'/-]+|\d{{1,2}}[/.-])?(?:19|20)\d{{2}})"
-_RANGE = re.compile(rf"{_DATE}\s*(?:[-–—]|to)\s*(?:{_DATE}|present|current|ongoing|till date)", re.I)
 
 
 _SKILL_SECTION = re.compile(
@@ -458,11 +492,28 @@ def recover_project_metadata(resume, source):
     # Markdown reading loses every column. Use only uniquely matched records.
     if source.tables:
         readings.append([record.text if record in source.tables else "" for record in records])
+    # A title or responsibility can identify an engagement even when the
+    # router replaced its organization with a generic description.
+    matched_readings = [
+        list(match_sections(resume.projects, reading))
+        for reading in (source.tables, sections(source.text), sections(source.pdf_text))
+    ]
+    for project, matches in zip(resume.projects, zip(*matched_readings)):
+        for label in (r"(?:client|customer)", r"organi[sz]ation"):
+            names = {
+                value.strip() for record in matches if record for value in re.findall(
+                    rf"(?im)^\s*[#| ]*(?:{label})(?: name)?\s*[:|]\s*([^|\n]+)", record.text)
+                if value.strip()
+            }
+            if names:
+                if len(names) == 1:
+                    project.organization_name = names.pop()
+                break
     for index, project in enumerate(resume.projects):
         titles, durations = set(), {}
         for blocks in readings:
             # Recover only header metadata. Later dates can describe another assignment.
-            lines = blocks[index].splitlines()[:8]
+            lines = blocks[index].splitlines()
             for offset, line in enumerate(lines):
                 if offset + 1 < len(lines) and re.fullmatch(r"[|:\s-]+", lines[offset + 1]):
                     continue  # Adjacent cells in a Markdown header are other labels.
@@ -474,20 +525,23 @@ def recover_project_metadata(resume, source):
                 for j, cell in enumerate(cells):
                     label, _, value = cell.partition(":")
                     value = value.strip() or (cells[j + 1] if j + 1 < len(cells) else "")
-                    if (re.fullmatch(r"(?:project(?: name| title)?|title)", label.strip(), re.I) and value
+                    if (offset < 8 and re.fullmatch(r"(?:project(?: name| title)?|title)", label.strip(), re.I) and value
                             and value.casefold() not in (project.role.casefold(), project.organization_name.casefold())):
                         cleaned_title = re.sub(r"(?:\s*[,|–—-]?\s*Client(?: Name)?\s*[:|].*)$", "", value, flags=re.I).strip()
                         if cleaned_title and cleaned_title.casefold() not in (project.role.casefold(), project.organization_name.casefold()):
                             titles.add(cleaned_title)
-                    if re.fullmatch(r"(?:duration|project duration|period|dates)", label.strip(), re.I):
-                        candidate = value
-                    elif len(cells) == 1 and _RANGE.fullmatch(cell):
-                        candidate = cell
+                    if re.fullmatch(r"(?:(?:project|employment) )?(?:duration|period|dates)", label.strip(), re.I):
+                        value = value or (lines[offset + 1] if offset + 1 < len(lines) else "")
+                        matches = DATE_RANGE.finditer(value)
+                    elif offset < 8 and (DATE_RANGE.fullmatch(cell) or any(
+                            anchor and anchor.casefold() in cell.casefold()
+                            for anchor in (project.organization_name, project.project_title, project.role))):
+                        matches = DATE_RANGE.finditer(cell)
                     else:
                         continue
-                    if _RANGE.fullmatch(candidate):
-                        key = re.sub(r"[\s–—-]+", "", candidate.casefold())
-                        durations.setdefault(key, candidate)
+                    for match in matches:
+                        candidate = match[0]
+                        durations.setdefault(display_duration(candidate), candidate)
         description = " ".join(project.description.split())
         if records[index] and records[index].overview:
             project.description = records[index].overview
@@ -502,31 +556,54 @@ def recover_project_metadata(resume, source):
         if (not project.project_title or project.descriptive_title) and len(titles) == 1:
             project.project_title = titles.pop()
             project.descriptive_title = False
-        if not project.duration and len(durations) == 1:
+        if not DATE_RANGE.search(project.duration) and len(durations) == 1:
             project.duration = next(iter(durations.values()))
 
 
-def extract_source(source: SourceDocument) -> dict:
-    evidence = source.text
-    if source.pdf_text.strip():
-        evidence += "\n\nPDF text layer (same resume):\n" + source.pdf_text
+def parse_gateway_resume(content: str, source: SourceDocument) -> CoforgeResumeSchema:
     try:
-        raw = json.loads(call_coforge_ai_studio(evidence))
+        raw = json.loads(content)
     except json.JSONDecodeError as exc:
-        raise ValueError("Router response did not contain the requested bare JSON object.") from exc
+        raise GatewayOutputError("Router response did not contain the requested bare JSON object.") from exc
     if not isinstance(raw, dict) or set(schema["required"]) - raw.keys():
-        raise ValueError("Incomplete resume JSON from Coforge AI Studio.")
+        raise GatewayOutputError("Incomplete resume JSON from Coforge AI Studio.")
     if not isinstance(raw["technical_skills"], list):
-        raise ValueError("Expected an array of skill categories.")
+        raise GatewayOutputError("Expected an array of skill categories.")
     skills = {}
     for entry in raw["technical_skills"]:
         group = SkillCategory.model_validate(entry)
         skills.setdefault(group.category, []).extend(group.items)
     recover_skill_lists(skills, source.text)
     raw["technical_skills"] = skills
+    # Some gateway models encode an absent or single experience phrase as a list.
+    # Multiple distinct claims still require validation and structured re-extraction.
+    experience = raw["total_experience"]
+    if experience is None or experience == []:
+        raw["total_experience"] = ""
+    elif isinstance(experience, list) and len(experience) == 1 and isinstance(experience[0], str):
+        raw["total_experience"] = experience[0]
     resume = CoforgeResumeSchema.model_validate(raw)
     if any(set(ProjectBlock.model_fields) - project.model_fields_set for project in resume.projects):
-        raise ValueError("Incomplete project JSON from Coforge AI Studio.")
+        raise GatewayOutputError("Incomplete project JSON from Coforge AI Studio.")
+    return resume
+
+
+def extract_source(source: SourceDocument) -> dict:
+    evidence = source.text
+    if source.pdf_text.strip():
+        evidence += "\n\nPDF text layer (same resume):\n" + source.pdf_text
+    raw = call_coforge_ai_studio(evidence)
+    try:
+        resume = parse_gateway_resume(raw, source)
+    except (GatewayOutputError, ValidationError) as exc:
+        hint = "Return a complete bare JSON object with every required field and the specified types."
+        if isinstance(exc, ValidationError):
+            # Include schema fields only, never log candidate values or repeat unknown response keys.
+            fields = validation_paths(exc)
+            if fields:
+                hint += " Check the types of these fields: " + ", ".join(fields) + "."
+        raw = call_coforge_ai_studio(hint + "\n\nResume evidence:\n" + evidence)
+        resume = parse_gateway_resume(raw, source)
     recover_project_metadata(resume, source)
     repair_titles(resume, source)
     return resume.model_dump()

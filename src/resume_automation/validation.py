@@ -4,6 +4,7 @@ import re
 
 from .coverage import source_coverage
 from .extraction import overview_records, project_blocks
+from .presentation import DATE_RANGE
 from .schema import CoforgeResumeSchema
 
 
@@ -33,6 +34,10 @@ def verify(data: CoforgeResumeSchema, source, coverage=None):
         check(field, [value] if value else [])
     for field in ("profile_summary", "certifications"):
         check(field, getattr(data, field))
+    if data.achievements:
+        check("professional achievement", data.achievements)
+    if data.total_experience:
+        check("total experience", [data.total_experience])
     if data.education:
         check("education", data.education)
     if not data.technical_skills:
@@ -51,6 +56,8 @@ def verify(data: CoforgeResumeSchema, source, coverage=None):
         )
     ):
         label = f"project {i + 1}"
+        if project.duration and not DATE_RANGE.search(project.duration):
+            issues.append(f"Check {label} duration: a start and end month/year or Present is required.")
         if project.descriptive_title:
             issues.append(f"Confirm descriptive title for {label}: {project.project_title!r}.")
         evidence = quote_text(markdown) + "\n" + quote_text(native)

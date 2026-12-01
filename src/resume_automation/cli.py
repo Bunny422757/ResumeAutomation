@@ -23,7 +23,7 @@ def discover(folder):
     extensions = FORMATS
     if folder.is_file():
         if folder.name.startswith("~$") or folder.suffix.lower() not in extensions:
-            raise ValueError(f"Unsupported resume: {folder.name}. Expected PDF, DOCX or a supported image.")
+            raise ValueError(f"Unsupported resume: {folder.name}. Supported extensions: {', '.join(sorted(extensions))}.")
         return [folder]
     if folder.resolve() == INPUT_DIR.resolve() and not folder.exists() and LEGACY_INPUT_DIR.is_dir():
         folder = LEGACY_INPUT_DIR
@@ -45,7 +45,7 @@ _thread_locks = [Lock() for _ in range(64)]
 
 
 def _source_digest(path: Path) -> str:
-    digest = sha256(b"coforge-v6\0")
+    digest = sha256(b"coforge-v7\0")
     with path.open("rb") as source:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)

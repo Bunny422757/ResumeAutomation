@@ -10,7 +10,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -19,11 +19,13 @@ from PIL import Image
 
 from resume_automation.studio.app import create_app
 from resume_automation.studio.config import MIB, Settings
+from resume_automation.studio.conversion import convert, render_document
 from resume_automation.studio.directory import convert_directory
+from resume_automation.studio.office import writer_export
 from resume_automation.studio.sources import load_source
 from resume_automation.studio.store import Store
 from resume_automation.studio.uploads import BatchError, Upload, read_upload
-from resume_automation.studio.worker import process_batch
+from resume_automation.studio.worker import process_slot, run_once
 
 
 class BatchTests(unittest.TestCase):
@@ -45,13 +47,21 @@ class BatchTests(unittest.TestCase):
             data={"files": [(BytesIO(b"%PDF-1.4"), name) for name in names]},
         )
 
-    def test_exact_count_at_api_and_cli(self):
-        for number in (0, 1, 4, 6):
+    def test_supported_batch_sizes(self):
+        for number in (0, 6):
             with self.subTest(number=number):
                 self.assertEqual(self.post(["resume.pdf"] * number).status_code, 422)
                 with self.assertRaises(BatchError):
                     convert_directory([Path("unused")] * number, self.root, self.settings.template, 1)
-        self.assertEqual(self.post(["resume.PDF"] * 5).status_code, 202)
+        for number in range(1, 6):
+            response = self.post(["resume.PDF"] * number)
+            self.assertEqual(response.status_code, 202)
+            batch, lease = self.store.claim()
+            self.assertEqual(response.json["id"], batch)
+            for slot in self.store.pending(batch):
+                self.store.save(batch, lease, slot, f"{slot}.docx", b"word", b"pdf", 0)
+            result = self.client.get(f"/api/batches/{batch}").json
+            self.assertEqual((result["state"], result["completed"], result["total"]), ("complete", number, number))
 
     def test_idempotent_replay_and_queue_bounds(self):
         key = uuid4()
@@ -105,27 +115,100 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(restarted.pending(batch), [2, 3, 4, 5])
         with self.assertRaises(RuntimeError):
             self.store.save(batch, old, 2, "stale.docx", b"x", b"y", 0)
-        self.store.fail(batch, old, "old worker")
+        self.store.fail_slot(batch, old, 2, "old worker")
         self.assertEqual(restarted.status(batch, "a")["state"], "processing")
-        restarted.fail(batch, new, "interrupted")
-        self.assertEqual(restarted.status(batch, "a")["state"], "failed")
+        for slot in restarted.pending(batch):
+            restarted.fail_slot(batch, new, slot, "interrupted")
+        self.assertEqual(restarted.status(batch, "a")["state"], "partial")
 
-    def test_failure_discards_all_inputs_and_partial_results(self):
-        batch = self.store.submit("a", "b", self.uploads)
+    def test_invalid_upload_and_conversion_error_preserve_other_results(self):
+        batch = self.post(["one.docx", "two.pdf", "three.pdf", "four.pdf", "five.pdf"]).json["id"]
+        url = f"/api/batches/{batch}"
         _, lease = self.store.claim()
-        self.store.save(batch, lease, 1, "one.docx", b"x", b"y", 0)
-        with patch("resume_automation.studio.worker.convert", side_effect=BatchError("Unreadable scan.")):
-            process_batch(self.store, batch, lease, self.root)
-        result = self.store.status(batch, "a")
-        self.assertEqual(result["error"], "Resume 2: Unreadable scan.")
-        self.assertNotIn("files", result)
+        self.assertEqual(self.store.pending(batch), [2, 3, 4, 5])
+        for slot in self.store.pending(batch):
+            if slot == 3:
+                with patch("resume_automation.studio.worker.convert", side_effect=BatchError("Unreadable scan.")):
+                    process_slot(self.store, batch, lease, slot, self.root)
+            else:
+                self.store.save(batch, lease, slot, f"{slot}.docx", b"x", None if slot == 2 else b"y", 0)
+        result = self.client.get(url).json
+        self.assertEqual((result["state"], result["completed"], result["failed"]), ("partial", 3, 2))
+        self.assertEqual(result["files"][2]["error"], "Unreadable scan.")
+        for slot in (1, 3):
+            self.assertEqual(self.client.get(url + f"/files/{slot}/download").status_code, 404)
+        self.assertEqual(self.client.get(url + "/files/2/preview").status_code, 404)
+        self.assertEqual(self.client.get(url + "/files/2/download").data, b"x")
+        with ZipFile(BytesIO(self.client.get(url + "/archive").data)) as archive:
+            self.assertEqual(archive.namelist(), ["2.docx", "4.docx", "5.docx"])
         with self.store.connection() as db:
             self.assertEqual(
                 tuple(
                     db.execute("SELECT count(source),count(document),count(preview) FROM files").fetchone()
                 ),
-                (0, 0, 0),
+                (0, 3, 2),
             )
+
+    def test_entirely_invalid_submission_is_terminal_and_replayable(self):
+        key = uuid4()
+        batch = self.post(["one.docx"], key).json["id"]
+        self.assertEqual(self.post(["one.docx"], key).json["id"], batch)
+        url = f"/api/batches/{batch}"
+        result = self.client.get(url).json
+        self.assertEqual((result["state"], result["completed"], result["failed"]), ("failed", 0, 1))
+        self.assertIn("damaged", result["files"][0]["error"])
+        self.assertIsNone(self.store.claim())
+        self.assertEqual(self.client.get(url + "/archive").status_code, 409)
+
+    def test_preview_failure_keeps_generated_word_document(self):
+        path = self.root / "coforge.docx"
+        with patch("resume_automation.studio.conversion.render_document", return_value=(path, 2)), patch(
+            "resume_automation.studio.conversion.render_preview", side_effect=RuntimeError("render failed")
+        ):
+            result = convert(".pdf", b"pdf", self.root, self.settings.template)
+        self.assertEqual(result.document, path)
+        self.assertIsNone(result.preview)
+
+    def test_timeout_and_crash_allow_later_slots_to_finish(self):
+        batch = self.store.submit("owner", "test", self.uploads[:3])
+
+        def launch(command, **kwargs):
+            _, lease, slot = command[-3:]
+            child = Mock(pid=12345)
+            if slot == "1":
+                child.wait.side_effect = [subprocess.TimeoutExpired(command, 1), 0]
+            elif slot == "2":
+                # Simulate native preview rendering exiting after the DOCX was published.
+                folder = self.settings.directory / "work" / batch / lease / slot
+                folder.mkdir()
+                (folder / "coforge.docx").write_bytes(b"verified Word document")
+                child.wait.return_value = 1
+            else:
+                self.store.save(batch, lease, int(slot), "third.docx", b"word", b"preview", 0)
+                child.wait.return_value = 0
+            return child
+
+        with patch("subprocess.Popen", side_effect=launch), patch("subprocess.run"), patch(
+            "resume_automation.studio.worker.os.killpg", create=True
+        ):
+            self.assertTrue(run_once(self.store))
+        result = self.store.status(batch, "owner")
+        self.assertEqual((result["state"], result["completed"], result["failed"]), ("partial", 2, 1))
+        self.assertIn("time limit", result["files"][0]["error"])
+        self.assertFalse(result["files"][1]["preview"])
+        self.assertTrue(result["files"][2]["preview"])
+
+    def test_existing_database_is_migrated_with_old_downloads_intact(self):
+        batch = self.store.submit("owner", "test", self.uploads[:1])
+        _, lease = self.store.claim()
+        self.store.save(batch, lease, 1, "old.docx", b"old", b"preview", 0)
+        with self.store.connection(write=True) as db:
+            db.execute("ALTER TABLE files DROP COLUMN error")
+        self.store.initialize()
+        self.store.initialize()
+        result = self.store.status(batch, "owner")
+        self.assertEqual((result["state"], result["total"]), ("complete", 1))
+        self.assertEqual(self.store.artifact(batch, "owner", 1, preview=False), ("old.docx", b"old"))
 
     def test_repeated_worker_crashes_terminate_the_batch(self):
         batch = self.store.submit("a", "b", self.uploads)
@@ -174,6 +257,7 @@ class BatchTests(unittest.TestCase):
 
     def test_supported_images_and_multiframe_ocr(self):
         for ext, fmt in [
+            ("gif", "GIF"),
             ("png", "PNG"),
             ("jpeg", "JPEG"),
             ("jpg", "JPEG"),
@@ -193,6 +277,54 @@ class BatchTests(unittest.TestCase):
         with patch("resume_automation.studio.sources.ocr", side_effect=["First", "Second"]):
             self.assertEqual(load_source(".tiff", stream.getvalue()).text, "First\n\nSecond")
 
+    def test_additional_document_formats_reach_the_readers(self):
+        doc = Document()
+        doc.add_paragraph("Test Candidate")
+        doc_path = self.root / "resume.docx"
+        doc.save(doc_path)
+        for spec in ("doc:MS Word 97", "odt:writer8", "rtf:Rich Text Format"):
+            path = writer_export(doc_path, self.root, spec)
+            with path.open("rb") as stream:
+                upload = read_upload(path.name, stream, 1)
+            self.assertIn("Test Candidate", load_source(upload.suffix, upload.content).text)
+        for extension, content in [(".txt", "Test Candidate".encode("utf-16")), (".md", b"# Test Candidate"),
+                                   (".html", b"<div>Test <b>Candidate</b></div><script>hidden()</script>")]:
+            up = read_upload("resume" + extension, BytesIO(content), 1)
+            value = load_source(up.suffix, up.content).text
+            self.assertIn("Test Candidate", value)
+            self.assertNotIn("hidden()", value)
+        with self.assertRaises(BatchError):
+            read_upload("binary.txt", BytesIO(b"bad\x00file"), 1)
+
+    def test_numbered_pdf_project_headings_and_version_numbers(self):
+        from resume_automation.extraction import _repair_pdf_bullet_wraps
+        from resume_automation.overviews import sections
+
+        text = _repair_pdf_bullet_wraps(
+            "1. Platform upgrade\nTechnologies & Tools: SDK\n4.0.8.5\nProject Description: First engagement\n"
+            "continued here.\n2. Customer billing\nDomain: Retail\nProject Description:\n"
+            "Second engagement.\nReferences\nContact details"
+        )
+        self.assertIn("4.0.8.5", text)
+        self.assertEqual([r.overview for r in sections(text) if r.overview],
+                         ["First engagement continued here.", "Second engagement."])
+
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_unassigned_project_passages_survive_studio_publication(self, gateway):
+        import json
+
+        from tests.gateway import facts
+
+        payload = facts("Taylor Example")
+        payload["projects"] = []
+        gateway.return_value = json.dumps(payload)
+        source = b"Taylor Example\nClient: Shared\nProject Overview: First passage.\nClient: Shared\nProject Overview: Second passage."
+        path, warnings = render_document(".txt", source, self.root, self.settings.template)
+        self.assertGreater(warnings, 0)
+        extra = Document(path).tables[-1]
+        self.assertEqual(extra.cell(0, 0).text, "Additional Project Details")
+        self.assertEqual(extra.cell(1, 0).text, "First passage.\nSecond passage.")
+
     def test_word_source_preserves_lists_tables_and_headers(self):
         stream = BytesIO()
         doc = Document()
@@ -207,7 +339,7 @@ class BatchTests(unittest.TestCase):
         for expected in ("Candidate Header", "- Wrote services.", "Client | Example", "Nested project"):
             self.assertIn(expected, source.text)
 
-    def test_cli_publishes_five_or_leaves_previous_batch_intact(self):
+    def test_cli_publishes_successful_files_in_each_batch(self):
         from tests.gateway import NAMES, SUMMARY, Gateway
 
         gateway = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
@@ -241,8 +373,11 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         (batch,) = output.iterdir()
         documents = sorted(batch.glob("*.docx"))
-        self.assertEqual([Document(p).tables[0].cell(0, 0).text.strip() for p in documents], NAMES)
+        self.assertEqual([Document(p).tables[0].cell(0, 0).text.strip() for p in documents], sorted(NAMES))
         (inbox / "0.docx").write_bytes(b"broken")
         result = subprocess.run(command, env=env, capture_output=True, timeout=60)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(list(output.iterdir()), [batch])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"0.docx", result.stderr)
+        (partial,) = set(output.iterdir()) - {batch}
+        self.assertEqual(len(list(partial.glob("*.docx"))), 4)
+        self.assertEqual(len(list(batch.glob("*.docx"))), 5)

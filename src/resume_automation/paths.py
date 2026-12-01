@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+# pyrefly: ignore[missing-import]
 from dotenv import load_dotenv
 
 _source_root = Path(__file__).resolve().parents[2]
@@ -16,8 +17,10 @@ def _configured_path(name: str, default: Path) -> Path:
     return path.resolve()
 
 
-INPUT_DIR = _configured_path("RESUME_INPUT_DIR", PROJECT_ROOT / "local_data" / "incoming")
-OUTPUT_DIR = _configured_path("RESUME_OUTPUT_DIR", PROJECT_ROOT / "artifacts")
+_data_home = Path(os.getenv("LOCALAPPDATA") or os.getenv("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+DATA_DIR = _data_home / "Coforge" / "ResumeStudio"
+INPUT_DIR = _configured_path("RESUME_INPUT_DIR", DATA_DIR / "incoming")
+OUTPUT_DIR = _configured_path("RESUME_OUTPUT_DIR", DATA_DIR / "output")
 _bundled_template = Path(__file__).with_name("resources") / "master_template.docx"
 MASTER_TEMPLATE = _configured_path("RESUME_TEMPLATE_PATH", _bundled_template)
 if not MASTER_TEMPLATE.exists() and MASTER_TEMPLATE in {

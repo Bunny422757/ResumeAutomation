@@ -1,8 +1,0 @@
-*
-!README.md
-!uv.lock
-!pyproject.toml
-!src
-!src/**
-**/__pycache__/
-**/*.egg-info/

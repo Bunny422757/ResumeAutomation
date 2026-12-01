@@ -1,4 +1,6 @@
-const $ = (id) => document.getElementById(id);
+import { openPreview } from "./preview.js";
+
+const byId = (id) => document.getElementById(id);
 const sessionKey = "coforge.activeBatch";
 const files = [];
 let config,
@@ -12,14 +14,12 @@ function remember(value) {
   try {
     if (value) sessionStorage.setItem(sessionKey, value);
     else sessionStorage.removeItem(sessionKey);
-  } catch {
-    /* Conversion also works when browser storage is restricted. */
-  }
+  } catch {}
 }
 
 function notice(text = "") {
-  $("message").textContent = text;
-  $("message").hidden = !text;
+  byId("message").textContent = text;
+  byId("message").hidden = !text;
 }
 
 function icon(name, className = "") {
@@ -33,32 +33,35 @@ function icon(name, className = "") {
   return svg;
 }
 
-function stage(index, title, intro) {
+function showStage(index, title, intro) {
   document.querySelectorAll(".steps li").forEach((li, i) => {
     li.classList.toggle("done", i < index);
     if (i === index) li.setAttribute("aria-current", "step");
     else li.removeAttribute("aria-current");
   });
   ["upload", "processing", "results"].forEach((id, i) => {
-    $(id).hidden = i !== index;
+    byId(id).hidden = i !== index;
   });
-  $("restart").hidden = true;
-  if ($("stage-title").textContent !== title) {
-    $("stage-title").textContent = title;
-    $("stage-title").focus({ preventScroll: true });
+  byId("restart").hidden = true;
+  if (byId("stage-title").textContent !== title) {
+    byId("stage-title").textContent = title;
+    byId("stage-title").focus({ preventScroll: true });
   }
-  $("intro").textContent = intro;
+  byId("intro").textContent = intro;
 }
 
-function count(value, label) {
-  $("count-label").textContent = label;
-  $("count").textContent = value + " / 5";
+function count(value, label, total) {
+  byId("count-label").textContent = label;
+  byId("count").textContent = value + " / " + total;
   document
     .querySelectorAll(".segments i")
-    .forEach((segment, i) => segment.classList.toggle("on", i < value));
+    .forEach((segment, i) => {
+      segment.hidden = i >= total;
+      segment.classList.toggle("on", i < value);
+    });
 }
 
-function row(name, detail) {
+function fileRow(name, detail) {
   const li = document.createElement("li");
   const label = document.createElement("div");
   label.className = "file-label";
@@ -72,10 +75,10 @@ function row(name, detail) {
 }
 
 function renderSelection() {
-  count(files.length, "Files selected");
-  $("selection").replaceChildren(
+  count(files.length, "Files selected", config.maxBatchSize);
+  byId("selection").replaceChildren(
     ...files.map((file, index) => {
-      const li = row(
+      const li = fileRow(
         file.name,
         Math.max(1, Math.round(file.size / 1024)) + " KB",
       );
@@ -89,18 +92,18 @@ function renderSelection() {
         submissionKey = null;
         notice();
         renderSelection();
-        $("choose").focus();
+        byId("choose").focus();
       };
       li.append(remove);
       return li;
     }),
   );
-  $("drop").classList.toggle("compact", files.length > 0);
-  $("drop").hidden = files.length === 5;
-  $("choose").disabled = sending || !config;
-  $("convert").hidden = !files.length;
-  $("convert").disabled = sending || files.length !== 5;
-  $("convert").firstChild.textContent = sending
+  byId("drop").classList.toggle("compact", files.length > 0);
+  byId("drop").hidden = files.length === config.maxBatchSize;
+  byId("choose").disabled = sending || !config;
+  byId("convert").hidden = !files.length;
+  byId("convert").disabled = sending || !files.length;
+  byId("convert").firstChild.textContent = sending
     ? "Submitting… "
     : "Convert batch ";
 }
@@ -109,36 +112,37 @@ function addFiles(list) {
   if (!config || sending || activeBatch) return;
   const added = Array.from(list);
   if (!added.length) return;
-  if (added.length + files.length > 5)
+  if (added.length + files.length > config.maxBatchSize)
     return notice(
-      "A batch holds five resumes. Remove a file or select fewer files.",
+      "A batch holds up to five resumes. Remove a file or select fewer files.",
     );
+  const skipped = [];
   for (const file of added) {
     const extension = file.name.includes(".")
       ? "." + file.name.split(".").pop().toLowerCase()
       : "";
-    if (!config.extensions.includes(extension))
-      return notice(file.name + " has an unsupported format.");
-    if (!file.size || file.size > config.fileMB * 1048576)
-      return notice(
-        file.name + " must be nonempty and at most " + config.fileMB + " MB.",
-      );
+    if (!config.extensions.includes(extension)) {
+      skipped.push(file.name + " has an unsupported format.");
+    } else if (!file.size || file.size > config.fileMB * 1048576) {
+      skipped.push(file.name + " must be nonempty and at most " + config.fileMB + " MB.");
+    } else {
+      files.push(file);
+    }
   }
-  files.push(...added);
   submissionKey = null;
-  notice();
+  notice(skipped.join(" "));
   renderSelection();
 }
 
-$("choose").onclick = () => $("picker").click();
-$("picker").onchange = () => {
-  addFiles($("picker").files);
-  $("picker").value = "";
+byId("choose").onclick = () => byId("picker").click();
+byId("picker").onchange = () => {
+  addFiles(byId("picker").files);
+  byId("picker").value = "";
 };
 for (const event of ["dragenter", "dragover", "dragleave", "drop"]) {
-  $("drop").addEventListener(event, (e) => {
+  byId("drop").addEventListener(event, (e) => {
     e.preventDefault();
-    $("drop").classList.toggle(
+    byId("drop").classList.toggle(
       "drag",
       event === "dragenter" || event === "dragover",
     );
@@ -164,108 +168,65 @@ async function api(url, options = {}) {
   return data;
 }
 
-let previewUrl,
-  currentPage,
-  requestNumber = 0,
-  objectUrl;
-function clearPage() {
-  if (objectUrl) URL.revokeObjectURL(objectUrl);
-  objectUrl = null;
-  $("frame").removeAttribute("src");
-  $("frame").hidden = true;
-}
-async function loadPage(number) {
-  const request = ++requestNumber;
-  $("previous").disabled = $("next").disabled = true;
-  $("page-number").textContent = "Loading page…";
-  clearPage();
-  try {
-    let total = 1,
-      imageUrl = "/assets/template-page.webp";
-    if (previewUrl.startsWith("/api/")) {
-      const response = await fetch(
-        previewUrl.replace(/\/preview$/, "/pages/" + number),
-      );
-      if (!response.ok) throw new Error();
-      const blob = await response.blob();
-      if (request !== requestNumber) return;
-      total = Number(response.headers.get("X-Page-Count"));
-      imageUrl = objectUrl = URL.createObjectURL(blob);
-    }
-    currentPage = number;
-    $("frame").src = imageUrl;
-    $("frame").hidden = false;
-    $("frame").parentElement.scrollTop = 0;
-    $("page-number").textContent = "Page " + number + " of " + total;
-    $("previous").disabled = number === 1;
-    $("next").disabled = number === total;
-  } catch {
-    if (request === requestNumber)
-      $("page-number").textContent =
-        "Preview unavailable. Open the PDF to view this file.";
-  }
-}
-function preview(title, url) {
-  $("preview-title").textContent = title;
-  previewUrl = url;
-  $("open-preview").href = url;
-  $("viewer").showModal();
-  loadPage(1);
-}
-$("previous").onclick = () => loadPage(currentPage - 1);
-$("next").onclick = () => loadPage(currentPage + 1);
-$("help").onclick = () => $("guide").showModal();
-$("example").onclick = () =>
-  preview("Coforge template preview", "/assets/template-preview.pdf");
+byId("help").onclick = () => byId("guide").showModal();
+byId("example").onclick = () =>
+  openPreview("Coforge template preview", "/assets/template-preview.pdf");
 document.querySelectorAll(".close").forEach((button) => {
   button.onclick = () => button.closest("dialog").close();
 });
-$("viewer").onclose = () => {
-  requestNumber++;
-  clearPage();
-};
+function resultRow(file, base) {
+  if (file.error) return fileRow(file.name, "Failed — " + file.error);
+
+  const url = `${base}/files/${file.slot}`;
+  let detail = file.review ? "Review source details in the preview" : "Coforge template";
+  if (!file.preview) detail = "Preview unavailable. Review the downloaded Word document.";
+  const item = fileRow(file.filename, detail);
+
+  if (file.preview) {
+    const view = document.createElement("button");
+    view.className = "file-action";
+    view.setAttribute("aria-label", "Preview " + file.name);
+    view.title = "Preview resume";
+    view.append(icon("eye"));
+    view.onclick = () => openPreview(file.name, url + "/preview");
+    item.append(view);
+  }
+
+  const download = document.createElement("a");
+  download.className = "file-action";
+  download.href = url + "/download";
+  download.download = file.filename;
+  download.setAttribute("aria-label", "Download " + file.name);
+  download.title = "Download Word document";
+  download.append(icon("download"));
+  item.append(download);
+  return item;
+}
 
 function showResults(data) {
-  stage(
+  const titles = {
+    complete: "Your resumes are ready",
+    partial: "Some resumes are ready",
+    failed: "No resumes were converted",
+  };
+  showStage(
     2,
-    "Your resumes are ready",
-    "Preview each resume or download the complete batch.",
+    titles[data.state],
+    data.failed ? data.completed + " of " + data.total + " converted. See the details for each file."
+                : "Download your Word documents individually or together.",
   );
-  count(5, "Resumes converted");
+  count(data.completed, "Resumes converted", data.total);
   const base = "/api/batches/" + data.id;
-  $("outputs").replaceChildren(
-    ...data.files.map((file) => {
-      const li = row(
-        file.filename,
-        file.review
-          ? "Review source details in the preview"
-          : "Coforge template",
-      );
-      const url = base + "/files/" + file.slot;
-      const view = document.createElement("button");
-      view.className = "file-action";
-      view.setAttribute("aria-label", "Preview " + file.name);
-      view.title = "Preview resume";
-      view.append(icon("eye"));
-      view.onclick = () => preview(file.name, url + "/preview");
-      const download = document.createElement("a");
-      download.href = url + "/download";
-      download.download = file.filename;
-      download.setAttribute("aria-label", "Download " + file.name);
-      download.title = "Download Word document";
-      download.className = "file-action";
-      download.append(icon("download"));
-      li.append(view, download);
-      return li;
-    }),
-  );
-  $("archive").href = base + "/archive";
+  byId("outputs").replaceChildren(...data.files.map((file) => resultRow(file, base)));
+  byId("archive").hidden = !data.completed;
+  if (data.completed) byId("archive").href = base + "/archive";
+  else byId("archive").removeAttribute("href");
 }
 
 function terminalError(message) {
-  stage(1, "Batch unavailable", "Start a new batch when you are ready.");
-  $("processing").hidden = true;
-  $("restart").hidden = false;
+  showStage(1, "Batch unavailable", "Start a new batch when you are ready.");
+  byId("processing").hidden = true;
+  byId("restart").hidden = false;
   notice(message);
 }
 
@@ -276,19 +237,19 @@ async function poll() {
     const data = await api("/api/batches/" + id);
     if (id !== activeBatch) return;
     notice();
-    if (data.state === "complete") return showResults(data);
-    if (data.state === "failed") return terminalError(data.error);
-    stage(
+    if (["complete", "partial", "failed"].includes(data.state)) return showResults(data);
+    showStage(
       1,
       "Processing resumes",
       "You can refresh this page while your batch is running.",
     );
-    count(data.completed, "Resumes converted");
-    $("progress").value = data.completed;
-    $("progress-label").textContent =
+    count(data.completed, "Resumes converted", data.total);
+    byId("progress").max = data.total;
+    byId("progress").value = data.completed + data.failed;
+    byId("progress-label").textContent =
       data.state === "queued"
         ? "Waiting for a conversion worker…"
-        : data.completed + " of 5 converted. Preparing the next document…";
+        : (data.completed + data.failed) + " of " + data.total + " processed. " + data.failed + " failed.";
     timer = setTimeout(poll, 1200);
   } catch (error) {
     if (id !== activeBatch) return;
@@ -299,26 +260,10 @@ async function poll() {
   }
 }
 
-function newKey() {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(
-    "",
-  );
-  return [
-    hex.slice(0, 8),
-    hex.slice(8, 12),
-    hex.slice(12, 16),
-    hex.slice(16, 20),
-    hex.slice(20),
-  ].join("-");
-}
-
-$("convert").onclick = async () => {
-  if (sending || files.length !== 5) return;
+byId("convert").onclick = async () => {
+  if (sending || !files.length || files.length > config.maxBatchSize) return;
   sending = true;
-  submissionKey ??= newKey();
+  submissionKey ??= crypto.randomUUID();
   renderSelection();
   notice();
   const body = new FormData();
@@ -331,7 +276,7 @@ $("convert").onclick = async () => {
     });
     remember(data.id);
     files.length = 0;
-    stage(1, "Processing resumes", "Connecting to your batch…");
+    showStage(1, "Processing resumes", "Connecting to your batch…");
     await poll();
   } catch (error) {
     notice(error.message || "Upload interrupted. Try the same batch again.");
@@ -341,31 +286,33 @@ $("convert").onclick = async () => {
   }
 };
 
-document.querySelectorAll(".restart").forEach(
-  (button) =>
-    (button.onclick = () => {
-      clearTimeout(timer);
-      remember(null);
-      files.length = 0;
-      submissionKey = null;
-      stage(0, "Upload resumes", "Select five files to start your batch.");
-      notice();
-      renderSelection();
-    }),
-);
+function resetBatch() {
+  clearTimeout(timer);
+  remember(null);
+  files.length = 0;
+  submissionKey = null;
+  showStage(0, "Upload resumes", "Select one to five files to start your batch.");
+  notice();
+  renderSelection();
+}
+
+document.querySelectorAll(".restart").forEach((button) => {
+  button.onclick = resetBatch;
+});
 
 async function init() {
   try {
     config = await api("/api/session");
-    $("limit").textContent = config.fileMB + " MB each";
-    $("retention").textContent = config.retentionHours + " hours";
-    $("picker").accept = config.extensions.join(",");
+    config.maxBatchSize ??= config.batchSize;
+    byId("limit").textContent = config.fileMB + " MB each";
+    byId("retention").textContent = config.retentionHours + " hours";
+    byId("picker").accept = config.extensions.join(",");
     renderSelection();
     try {
       activeBatch = sessionStorage.getItem(sessionKey);
     } catch {}
     if (activeBatch) {
-      stage(1, "Processing resumes", "Retrieving your batch…");
+      showStage(1, "Processing resumes", "Retrieving your batch…");
       await poll();
     }
   } catch {

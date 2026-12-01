@@ -35,6 +35,8 @@ def facts(name):
         technical_skills=[dict(category="Languages", items=["Python", "SQL"])],
         certifications=[],
         education=[],
+        achievements=[],
+        total_experience="",
         projects=projects,
         missing_sections=[],
         confidence_score=1.0,

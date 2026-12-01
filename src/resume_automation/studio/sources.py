@@ -1,18 +1,23 @@
 """Read structured Word content, native PDF text, or locally OCR scanned pages."""
 
 from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pypdfium2 as pdfium
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
+from lxml import etree, html
 from PIL import Image
 
 from ..extraction import SourceDocument, _repair_pdf_bullet_wraps
 from ..overviews import word_sections
+from .config import TEXT_FORMATS, WRITER_FORMATS
 from .ocr import MAX_PIXELS, ocr
-from .uploads import BatchError
+from .office import writer_export
+from .uploads import BatchError, decode_text
 
 MAX_PAGES = 60
 MAX_CHARS = 120_000
@@ -95,6 +100,23 @@ def load_source(suffix, content):
     try:
         if suffix == ".docx":
             source = read_word(content)
+        elif suffix in WRITER_FORMATS:
+            with TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                original = folder / ("resume" + suffix)
+                original.write_bytes(content)
+                normalized = writer_export(original, folder, "docx:Office Open XML Text")
+                source = read_word(normalized.read_bytes())
+        elif suffix in TEXT_FORMATS:
+            text = decode_text(content)
+            if suffix in {".html", ".htm"}:
+                root = html.fromstring(text, parser=html.HTMLParser(no_network=True))
+                etree.strip_elements(root, "script", "style", "head", "template", "noscript", with_tail=False)
+                for element in root.iter("p", "div", "br", "li", "tr", "td", "section", "h1", "h2", "h3", "h4"):
+                    element.tail = "\n" + (element.tail or "")
+                    element.text = ("\n- " if element.tag == "li" else "\n") + (element.text or "")
+                text = root.text_content()
+            source = SourceDocument(text, [])
         elif suffix == ".pdf":
             source = read_pdf(content)
         else:

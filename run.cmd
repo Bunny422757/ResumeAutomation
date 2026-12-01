@@ -6,15 +6,15 @@ if not "%~2"=="" (
     popd
     exit /b 2
 )
-set "RESUME_PYTHON=.studio-venv\Scripts\python.exe"
-if not exist "%RESUME_PYTHON%" set "RESUME_PYTHON=.venv\Scripts\python.exe"
+set "RESUME_PYTHON=%LOCALAPPDATA%\Coforge\ResumeStudio\venv\Scripts\python.exe"
+set "PYTHONDONTWRITEBYTECODE=1"
 if not exist "%RESUME_PYTHON%" (
-    echo Python environment missing. See First-time setup in README.md. 1>&2
+    echo Python environment missing. Follow the setup steps in README.md. 1>&2
     popd
     exit /b 1
 )
 if "%~1"=="" (
-    "%RESUME_PYTHON%" -m resume_automation --approve-all
+    "%RESUME_PYTHON%" -m resume_automation.studio serve --host 127.0.0.1
 ) else (
     "%RESUME_PYTHON%" -m resume_automation --approve-all --inputs "%~1"
 )

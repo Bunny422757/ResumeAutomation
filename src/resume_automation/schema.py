@@ -3,6 +3,13 @@ import re
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+def school_qualification(value: str) -> bool:
+    return bool(re.search(
+        r"\b(?:high school|higher secondary|senior secondary|secondary school|matriculation|"
+        r"intermediate|SSC|SSLC|HSC|CBSE|ICSE|(?:10th|12th)(?:\s+(?:grade|standard))?|"
+        r"(?:class|grade|standard)\s+(?:10|12|X|XII))\b", value, re.I))
+
+
 class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
@@ -27,12 +34,14 @@ class ProjectBlock(Contract):
 
 class CoforgeResumeSchema(Contract):
     full_name: str
-    private_names: list[str] = Field(default_factory=list, description="Employer, client and engagement industry labels to omit from the displayed resume, including source aliases")
+    private_names: list[str] = Field(default_factory=list, description="Legacy organization aliases, retained for saved payload compatibility")
     email: str | None = None
     phone: str | None = None
     profile_summary: list[str]
     technical_skills: dict[str, list[str]]
     education: list[str] = Field(default_factory=list, description="Candidate degrees, institutions, and graduation years extracted verbatim from source")
+    achievements: list[str] = Field(default_factory=list, description="Professional achievements and awards in source order")
+    total_experience: str = Field(default="", description="Explicit total professional experience, including its units")
     certifications: list[str] = Field(default_factory=list)
     projects: list[ProjectBlock] = Field(description="Newest to oldest when explicitly dated")
     missing_sections: list[str] = Field(default_factory=list)
@@ -47,6 +56,7 @@ class CoforgeResumeSchema(Contract):
         if education:
             self.profile_summary = [item for item in self.profile_summary if key(item) not in education]
             self.certifications = [item for item in self.certifications if key(item) not in education]
+        self.education = [item for item in self.education if not school_qualification(item)]
         return self
 
     @field_validator("technical_skills")

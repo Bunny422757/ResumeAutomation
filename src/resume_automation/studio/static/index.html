@@ -32,9 +32,6 @@
       <symbol id="i-download" viewBox="0 0 24 24">
         <path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4" />
       </symbol>
-      <symbol id="i-check" viewBox="0 0 24 24">
-        <path d="m4 12 5 5L20 6" />
-      </symbol>
       <symbol id="i-help" viewBox="0 0 24 24">
         <circle cx="12" cy="12" r="9" />
         <path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1.4.8-1.5 1-1.5 2.6M12 16.8v.2" />
@@ -42,9 +39,9 @@
     </svg>
     <header class="mast">
       <div class="wrap mast-inner">
-        <a href="/" class="logo" aria-label="Coforge resume converter home"
-          ><img src="/assets/coforge.svg" alt="Coforge"
-        /></a>
+        <a href="/" class="logo" aria-label="Coforge resume converter home">
+          <img src="/assets/coforge.svg" alt="Coforge" />
+        </a>
         <span class="workspace">Talent workspace</span>
         <button class="help quiet" id="help">
           <svg><use href="#i-help" /></svg>Quick guide
@@ -57,7 +54,7 @@
           <div class="hero-copy">
             <h1>Resume converter<span>.</span></h1>
             <p>
-              Turn five candidate resumes into editable Word documents in the
+              Turn candidate resumes into editable Word documents in the
               Coforge template.
             </p>
             <button class="sample" id="example">
@@ -83,23 +80,17 @@
           <section class="card editor" aria-labelledby="stage-title">
             <h2 id="stage-title" tabindex="-1">Upload resumes</h2>
             <p class="intro" id="intro">
-              Select five files to start your batch.
+              Select one to five files to start your batch.
             </p>
             <p role="alert" id="message" hidden></p>
             <div id="upload">
-              <input
-                type="file"
-                id="picker"
-                multiple
-                hidden
-                accept=".docx,.pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp,.webp"
-              />
+              <input id="picker" type="file" multiple hidden />
               <div class="drop" id="drop">
                 <div class="upload-icon">
                   <svg><use href="#i-upload" /></svg>
                 </div>
                 <strong>Drop your resumes here</strong>
-                <span>PDF, DOCX or image files</span>
+                <span>PDF, Word, ODT, RTF, text, Markdown, HTML or images</span>
                 <button id="choose" class="primary" disabled>
                   Choose files <span aria-hidden="true">+</span>
                 </button>
@@ -118,7 +109,7 @@
                 id="progress"
                 max="5"
                 value="0"
-                aria-label="Converted resumes"
+                aria-label="Processed resumes"
               ></progress>
               <p id="progress-label" role="status"></p>
             </div>
@@ -126,12 +117,13 @@
               <ol
                 class="files"
                 id="outputs"
-                aria-label="Converted resumes"
+                aria-label="Resume results"
               ></ol>
               <div class="actions">
-                <a class="primary" id="archive"
-                  >Download all <svg><use href="#i-download" /></svg></a
-                ><button class="outline restart">New batch</button>
+                <a class="primary" id="archive">
+                  Download all <svg><use href="#i-download" /></svg>
+                </a>
+                <button class="outline restart">New batch</button>
               </div>
             </div>
             <button id="restart" class="outline restart" hidden>
@@ -144,8 +136,8 @@
               <h2>Batch overview</h2>
             </div>
             <div class="count">
-              <span id="count-label">Files selected</span
-              ><strong id="count">0 / 5</strong>
+              <span id="count-label">Files selected</span>
+              <strong id="count">0 / 5</strong>
             </div>
             <div class="segments" aria-hidden="true">
               <i></i><i></i><i></i><i></i><i></i>
@@ -177,7 +169,7 @@
       </div>
       <ol class="guide-list">
         <li>
-          <strong>Select five resumes</strong>
+          <strong>Select one to five resumes</strong>
           <p>
             Add files together or one at a time. You can remove individual files
             before conversion.
@@ -194,7 +186,7 @@
           <strong>Review and download</strong>
           <p>
             Preview each formatted resume, then download individual Word
-            documents or the complete batch.
+            documents or a ZIP of the successful conversions.
           </p>
         </li>
       </ol>

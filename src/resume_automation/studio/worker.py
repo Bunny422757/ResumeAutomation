@@ -1,4 +1,4 @@
-"""Supervise each batch in a time-bounded process. SQLite leases fence stale workers."""
+"""Supervise each resume in a time-bounded process. SQLite leases fence stale workers."""
 
 import logging
 import os
@@ -8,45 +8,45 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 
 import requests
+from pydantic import ValidationError
 
+from ..extraction import GatewayOutputError, validation_paths
 from .config import Settings
 from .conversion import convert
 from .store import Store
-from .uploads import BatchError, output_name
+from .uploads import BatchError
 
 log = logging.getLogger(__name__)
 
 
-def process_batch(store, batch, lease, folder):
-    for slot in store.pending(batch):
-        target = folder / str(slot)
-        try:
-            source = store.source(batch, slot)
-            target.mkdir(parents=True)
-            result = convert(source["suffix"], source["source"], target, store.settings.template)
-            store.save(
-                batch,
-                lease,
-                slot,
-                output_name(slot, source["name"]),
-                result.document.read_bytes(),
-                result.preview.read_bytes(),
-                result.warnings,
-            )
-        except Exception as exc:
-            log.error("Conversion failed batch=%s slot=%s error_type=%s", batch, slot, type(exc).__name__)
-            if isinstance(exc, BatchError):
-                message = str(exc)
-            elif isinstance(exc, requests.RequestException):
-                message = "The extraction service is unavailable. Try again later."
-            else:
-                message = "Conversion could not finish. Check the original file or contact the operator."
-            store.fail(batch, lease, f"Resume {slot}: {message}")
-            return
-        finally:
-            shutil.rmtree(target, ignore_errors=True)
+def process_slot(store, batch, lease, slot, folder):
+    source = store.source(batch, slot)
+    target = folder / str(slot)
+    target.mkdir(parents=True)
+    try:
+        result = convert(source["suffix"], source["source"], target, store.settings.template)
+    except Exception as exc:
+        location = traceback.extract_tb(exc.__traceback__)[-1]
+        log.error("Conversion failed batch=%s slot=%s error_type=%s function=%s line=%s",
+                  batch, slot, type(exc).__name__, location.name, location.lineno)
+        if isinstance(exc, BatchError):
+            message = str(exc)
+        elif isinstance(exc, ValidationError):
+            log.error("Gateway validation batch=%s slot=%s fields=%s", batch, slot, ", ".join(validation_paths(exc)))
+            message = "The extraction service returned invalid resume fields after a retry. Retry this file."
+        elif isinstance(exc, GatewayOutputError):
+            message = "The extraction service returned an incomplete response. Check the model's output budget and retry."
+        elif isinstance(exc, requests.RequestException):
+            message = "The extraction service is unavailable. Try again later."
+        else:
+            message = "Conversion could not finish. Check the original file or contact the operator."
+        store.fail_slot(batch, lease, slot, message)
+        return
+    store.save(batch, lease, slot, result.document.name, result.document.read_bytes(),
+               result.preview.read_bytes() if result.preview else None, result.warnings)
 
 
 def clean_scratch(store):
@@ -68,6 +68,37 @@ def clean_scratch(store):
                 pass
 
 
+def run_slot(store, batch, lease, slot, folder):
+    child = subprocess.Popen(
+        [sys.executable, "-m", "resume_automation.studio.worker", batch, lease, str(slot)],
+        start_new_session=os.name != "nt",
+        env={**os.environ, "STUDIO_DATA_DIR": str(store.settings.directory)},
+    )
+    try:
+        if child.wait(timeout=store.settings.timeout) == 0:
+            return
+        message = "The conversion worker stopped unexpectedly. Retry this file."
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True, check=False)
+        else:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        child.wait()
+        message = "This resume exceeded the time limit. Try a smaller or clearer document."
+
+    # The renderer atomically publishes this path only after checking the Word cells.
+    # A timeout or native crash during preview rendering can still leave a usable DOCX.
+    documents = [p for p in (folder / str(slot)).glob("*.docx") if not p.name.startswith(("~$", ".~lock."))]
+    if len(documents) == 1 and slot in store.pending(batch):
+        document = documents[0]
+        store.save(batch, lease, slot, document.name, document.read_bytes(), None, 1)
+    else:
+        store.fail_slot(batch, lease, slot, message)
+
+
 def run_once(store):
     claim = store.claim()
     if claim is None:
@@ -78,23 +109,14 @@ def run_once(store):
     folder.mkdir(parents=True, mode=0o700)
     log.info("Processing batch=%s", batch)
     try:
-        child = subprocess.Popen(
-            [sys.executable, "-m", "resume_automation.studio.worker", batch, lease],
-            start_new_session=os.name != "nt",
-            env={**os.environ, "STUDIO_DATA_DIR": str(store.settings.directory)},
-        )
-        if child.wait(timeout=store.settings.timeout):
-            store.interrupted(batch, lease)
-    except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True, check=False)
-        else:
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        child.wait()
-        store.fail(batch, lease, "Processing exceeded the time limit. Try a smaller or clearer document.")
+        for slot in store.pending(batch):
+            if not store.renew(batch, lease):
+                break
+            run_slot(store, batch, lease, slot, folder)
+            shutil.rmtree(folder / str(slot), ignore_errors=True)
+    except Exception:
+        store.interrupted(batch, lease)
+        raise
     finally:
         shutil.rmtree(folder, ignore_errors=True)
         try:
@@ -122,5 +144,5 @@ def serve_worker(settings, stop):
 
 if __name__ == "__main__":
     settings = Settings.load()
-    batch, lease = sys.argv[1:]
-    process_batch(Store(settings), batch, lease, settings.directory / "work" / batch / lease)
+    batch, lease, slot = sys.argv[1:]
+    process_slot(Store(settings), batch, lease, int(slot), settings.directory / "work" / batch / lease)

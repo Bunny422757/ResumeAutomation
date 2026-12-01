@@ -5,8 +5,7 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 
-from .config import BATCH_SIZE
-from .uploads import BatchError, fingerprint, require_five
+from .uploads import BatchError, fingerprint, require_batch_size
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
@@ -18,7 +17,7 @@ CREATE TABLE IF NOT EXISTS batches (
 CREATE TABLE IF NOT EXISTS files (
     batch TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
     slot INTEGER NOT NULL, name TEXT NOT NULL, suffix TEXT NOT NULL, source BLOB,
-    output_name TEXT, document BLOB, preview BLOB, warnings INTEGER,
+    output_name TEXT, document BLOB, preview BLOB, warnings INTEGER, error TEXT,
     PRIMARY KEY(batch, slot)
 );
 CREATE INDEX IF NOT EXISTS queue_order ON batches(state, created);
@@ -50,9 +49,12 @@ class Store:
         with self.connection() as db:
             db.execute("PRAGMA journal_mode = WAL")
             db.executescript(_SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
+            if "error" not in {r["name"] for r in db.execute("PRAGMA table_info(files)")}:
+                db.execute("ALTER TABLE files ADD COLUMN error TEXT")
 
     def submit(self, owner, key, uploads):
-        require_five(uploads)
+        require_batch_size(uploads)
         signature = fingerprint(uploads)
         with self.connection(write=True) as db:
             now = time.time()
@@ -76,19 +78,33 @@ class Store:
                 (batch, owner, key, signature, now, now + self.settings.retention_hours * 3600),
             )
             db.executemany(
-                "INSERT INTO files(batch,slot,name,suffix,source) VALUES(?,?,?,?,?)",
-                [(batch, i, f.name, f.suffix, f.content) for i, f in enumerate(uploads, 1)],
+                "INSERT INTO files(batch,slot,name,suffix,source,error) VALUES(?,?,?,?,?,?)",
+                [(batch, i, f.name, f.suffix, None if f.error else f.content, f.error)
+                 for i, f in enumerate(uploads, 1)],
             )
+            self._finish_if_ready(db, batch)
             return batch
 
-    def _fail(self, db, batch, message):
+    def _finish_if_ready(self, db, batch):
+        total, converted, failed = db.execute(
+            "SELECT count(*), sum(document IS NOT NULL), count(error) FROM files WHERE batch=?",
+            (batch,),
+        ).fetchone()
+        if converted + failed < total:
+            return
+        state = "complete" if not failed else "partial" if converted else "failed"
         db.execute(
-            "UPDATE batches SET state='failed',error=?,expires=?,lease=NULL,lease_until=NULL WHERE id=?",
-            (message, time.time() + self.settings.retention_hours * 3600, batch),
+            "UPDATE batches SET state=?,error=?,expires=?,lease=NULL,lease_until=NULL WHERE id=?",
+            (state, "No resumes were converted." if not converted else None,
+             time.time() + self.settings.retention_hours * 3600, batch),
         )
+
+    def _fail_pending(self, db, batch, message):
         db.execute(
-            "UPDATE files SET source=NULL,document=NULL,preview=NULL,output_name=NULL WHERE batch=?", (batch,)
+            "UPDATE files SET source=NULL,error=? WHERE batch=? AND error IS NULL AND document IS NULL",
+            (message, batch),
         )
+        self._finish_if_ready(db, batch)
 
     def claim(self):
         with self.connection(write=True) as db:
@@ -104,7 +120,7 @@ class Store:
                 return None
             batch = row["id"]
             if row["attempts"] >= 3:
-                self._fail(db, batch, "Processing was interrupted repeatedly. Please submit a new batch.")
+                self._fail_pending(db, batch, "Processing was interrupted repeatedly. Please retry this file.")
                 return None
             lease = uuid4().hex
             db.execute(
@@ -119,7 +135,7 @@ class Store:
             return [
                 r[0]
                 for r in db.execute(
-                    "SELECT slot FROM files WHERE batch=? AND document IS NULL ORDER BY slot", (batch,)
+                    "SELECT slot FROM files WHERE batch=? AND error IS NULL AND document IS NULL ORDER BY slot", (batch,)
                 )
             ]
 
@@ -129,29 +145,32 @@ class Store:
                 "SELECT name,suffix,source FROM files WHERE batch=? AND slot=?", (batch, slot)
             ).fetchone()
 
+    def renew(self, batch, lease):
+        with self.connection(write=True) as db:
+            return db.execute(
+                "UPDATE batches SET lease_until=? WHERE id=? AND lease=?",
+                (time.time() + self.settings.timeout + 15, batch, lease),
+            ).rowcount == 1
+
     def save(self, batch, lease, slot, filename, document, preview, warnings):
         with self.connection(write=True) as db:
             if not db.execute("SELECT 1 FROM batches WHERE id=? AND lease=?", (batch, lease)).fetchone():
                 raise RuntimeError("Batch lease expired.")
             db.execute(
                 """UPDATE files SET source=NULL,output_name=?,document=?,preview=?,warnings=?
-                          WHERE batch=? AND slot=?""",
+                          WHERE batch=? AND slot=? AND document IS NULL AND error IS NULL""",
                 (filename, document, preview, warnings, batch, slot),
             )
-            count = db.execute(
-                "SELECT COUNT(*) FROM files WHERE batch=? AND document IS NOT NULL AND preview IS NOT NULL",
-                (batch,),
-            ).fetchone()[0]
-            if count == BATCH_SIZE:
-                db.execute(
-                    "UPDATE batches SET state='complete',expires=?,lease=NULL,lease_until=NULL WHERE id=?",
-                    (time.time() + self.settings.retention_hours * 3600, batch),
-                )
+            self._finish_if_ready(db, batch)
 
-    def fail(self, batch, lease, message):
+    def fail_slot(self, batch, lease, slot, message):
         with self.connection(write=True) as db:
             if db.execute("SELECT 1 FROM batches WHERE id=? AND lease=?", (batch, lease)).fetchone():
-                self._fail(db, batch, message)
+                db.execute(
+                    "UPDATE files SET source=NULL,error=? WHERE batch=? AND slot=? AND document IS NULL AND error IS NULL",
+                    (message, batch, slot),
+                )
+                self._finish_if_ready(db, batch)
 
     def interrupted(self, batch, lease):
         # Let the next supervisor reclaim this attempt immediately. The claim
@@ -169,14 +188,17 @@ class Store:
             if row is None:
                 raise BatchError("This batch has expired or belongs to another browser session.", 404)
             files = db.execute(
-                """SELECT slot,name,output_name,warnings,document IS NOT NULL AS done
+                """SELECT slot,name,output_name,warnings,error,document IS NOT NULL AS done,preview IS NOT NULL AS preview
                                   FROM files WHERE batch=? ORDER BY slot""",
                 (batch,),
             ).fetchall()
-        result = dict(id=batch, **dict(row), completed=sum(f["done"] for f in files))
-        if row["state"] == "complete":
+        failed = sum(f["error"] is not None for f in files)
+        result = dict(id=batch, **dict(row), total=len(files), completed=sum(f["done"] for f in files),
+                      failed=len(files) if row["state"] == "failed" else failed)
+        if row["state"] in ("complete", "partial", "failed"):
             result["files"] = [
-                dict(slot=f["slot"], name=f["name"], filename=f["output_name"], review=bool(f["warnings"]))
+                dict(slot=f["slot"], name=f["name"], filename=f["output_name"], review=bool(f["warnings"]),
+                     preview=bool(f["preview"]), error=f["error"] or row["error"])
                 for f in files
             ]
         return result
@@ -186,7 +208,8 @@ class Store:
         with self.connection() as db:
             row = db.execute(
                 f"""SELECT output_name,{column} FROM files JOIN batches ON batches.id=files.batch
-                              WHERE batch=? AND owner=? AND slot=? AND state='complete' AND expires>?""",
+                              WHERE batch=? AND owner=? AND slot=? AND state IN ('complete','partial') AND expires>?
+                              AND {column} IS NOT NULL""",
                 (batch, owner, slot, time.time()),
             ).fetchone()
         if row is None:

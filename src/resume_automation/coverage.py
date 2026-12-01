@@ -4,7 +4,7 @@ from collections import Counter
 
 from .extraction import overview_records, project_blocks, recover_skill_lists
 from .overviews import RESPONSIBILITIES, sections
-from .schema import CoforgeResumeSchema
+from .schema import CoforgeResumeSchema, school_qualification
 
 
 def normalized(value):
@@ -64,8 +64,8 @@ def listed_items(text, heading):
         yield item
 
 
-def source_coverage(data, source, *, repair=False):
-    """Return omissions that must be resolved before publishing a document."""
+def source_coverage(data, source, *, repair=False, additional_details=None):
+    """Repair attributable omissions and optionally retain unassigned evidence for Studio."""
     issues = []
     def compare_items(label, items, expected):
         expected = list(expected)
@@ -85,9 +85,13 @@ def source_coverage(data, source, *, repair=False):
             else:
                 issues.append(f"Missing {label} from source: {value!r}.")
 
+    degree_heading = r"education(?:al qualifications?)?|academic qualifications?"
+    entries = list(listed_items(source.text, degree_heading)) or listed_items(source.pdf_text, degree_heading)
+    compare_items("degree", data.education, (v for v in entries if not school_qualification(v)))
     degrees = {normalized(v).rstrip(".") for v in data.education}
     for label, items, heading in [
         ("profile summary item", data.profile_summary, r"(?:profile|professional|career|executive) summary"),
+        ("professional achievement", data.achievements, r"(?:professional )?(?:achievements?|awards?)(?:\s*(?:[/&]|and)\s*(?:awards?|achievements?))?"),
         ("certification", data.certifications, r"(?:professional |technical )?certifications?"),
     ]:
         entries = list(listed_items(source.text, heading)) or listed_items(source.pdf_text, heading)
@@ -129,6 +133,8 @@ def source_coverage(data, source, *, repair=False):
                         project.descriptive_title = False
                 elif values:
                     issues.append(f"Project {i} missing source {field}: {sorted(values)!r}.")
+                    if additional_details is not None:
+                        additional_details.extend(f"{field.replace('_', ' ').capitalize()}: {v}" for v in sorted(values))
         duties = list(listed_items(record.text, RESPONSIBILITIES)) if record else []
         compare_items(f"project {i} responsibility", project.responsibilities,
                       duties or listed_items(block, RESPONSIBILITIES))
@@ -139,20 +145,31 @@ def source_coverage(data, source, *, repair=False):
                 all(normalized(d) in normalized(" ".join(p.responsibilities)) for d in duties)
                 for p in data.projects):
             issues.append(f"Match source responsibilities to a project: {duties[0]!r}.")
+            if additional_details is not None:
+                additional_details.extend(duties)
 
     # Count occurrences separately in each reading. A second reading of a PDF
     # and two distinct engagements using the same overview have different meanings.
     required = Counter()
+    originals = {}
     duties = frozenset(normalized(b) for p in data.projects for b in p.responsibilities)
     for reading, native_table in ((source.tables, True), (sections(source.text, duties), False),
                                   (sections(source.pdf_text, duties), False)):
-        counts = Counter(normalized(r.overview) for r in reading if r.overview and (
-            native_table or re.search(r"(?im)^#*\s*(?:project\s+(?:description|overview|summary)|overview|description)\s*[:|\n]?",
-                                      r.text)))
+        counts = Counter()
+        for record in reading:
+            if record.overview and (native_table or re.search(
+                r"(?im)^#*\s*(?:project\s+(?:description|overview|summary)|overview|description)\s*[:|\n]?",
+                record.text
+            )):
+                key = normalized(record.overview)
+                originals.setdefault(key, record.overview)
+                counts[key] += 1
         required |= counts
     descriptions = [normalized(p.description) for p in data.projects if p.description]
     for value, count in required.items():
         missing = count - sum(f" {value} " in f" {description} " for description in descriptions)
         if missing > 0:
             issues.append(f"Match source overview to a project: {value!r} ({missing} missing).")
+            if additional_details is not None:
+                additional_details.extend([originals[value]] * missing)
     return issues

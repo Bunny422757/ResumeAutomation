@@ -1,7 +1,10 @@
 .env
 .venv/
 .studio-venv/
-.vscode/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
 __pycache__/
 *.pyc
 .pytest_cache/

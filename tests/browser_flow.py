@@ -81,7 +81,8 @@ def server(folder, live):
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
         proc = subprocess.Popen(
-            [sys.executable, "-m", "resume_automation.studio", "--port", str(port)], env=env
+            [sys.executable, "-m", "resume_automation.studio", "--host", "127.0.0.1", "--port", str(port)],
+            env=env,
         )
         try:
             url = f"http://127.0.0.1:{port}"
@@ -102,10 +103,11 @@ def server(folder, live):
             proc.wait(timeout=10)
 
 
-def verify_files(page):
+def verify_files(page, total=5, successful=range(5)):
     rows = page.locator("#outputs li")
-    expect(rows).to_have_count(5)
-    for i, name in enumerate(NAMES):
+    expect(rows).to_have_count(total)
+    for i in successful:
+        name = NAMES[i]
         item = rows.nth(i)
         item.get_by_role("button", name="Preview").click()
         frame = page.locator("#frame")
@@ -133,8 +135,8 @@ def verify_files(page):
     with page.expect_download() as event:
         page.get_by_role("link", name="Download all").click()
     with ZipFile(event.value.path()) as archive:
-        assert len(set(archive.namelist())) == 5
-        for i, filename in enumerate(archive.namelist()):
+        assert len(set(archive.namelist())) == len(successful)
+        for i, filename in zip(successful, archive.namelist()):
             doc = Document(BytesIO(archive.read(filename)))
             assert doc.tables[0].cell(0, 0).text.strip() == NAMES[i]
 
@@ -159,40 +161,56 @@ def run(live=False, screenshots=None, base_url=None):
             page.get_by_role("button", name="Preview the template").click()
             expect(page.locator("#frame")).to_be_visible()
             page.keyboard.press("Escape")
-            for iteration in range(1 if live else 2):
-                page.locator("#picker").set_input_files(paths[:4])
-                expect(page.get_by_role("button", name="Convert batch")).to_be_disabled()
-                page.locator("#picker").set_input_files(paths[3:])
-                expect(page.get_by_role("alert")).to_contain_text("five")
-                page.locator("#picker").set_input_files(paths[-1])
-                page.get_by_role("button", name="Convert batch").click()
-                expect(page.locator("#stage-title")).to_have_text("Processing resumes")
-                page.reload()
-                expect(page.locator("#stage-title")).to_have_text(
-                    re.compile("^(Your resumes are ready|Batch unavailable)$"), timeout=1_200_000
-                )
-                assert page.locator("#stage-title").inner_text() == "Your resumes are ready", page.locator(
-                    "#message"
-                ).inner_text()
-                verify_files(page)
-                if iteration == 0:
-                    page.set_viewport_size({"width": 390, "height": 844})
-                    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-                    if screenshots:
-                        page.screenshot(path=screenshots / "mobile-results.png", full_page=True)
-                page.get_by_role("button", name="New batch").click()
+            page.locator("#picker").set_input_files(paths[:4])
+            expect(page.get_by_role("button", name="Convert batch")).to_be_enabled()
+            page.locator("#picker").set_input_files(paths[3:])
+            expect(page.get_by_role("alert")).to_contain_text("five")
+            page.locator("#picker").set_input_files(paths[-1])
+            page.get_by_role("button", name="Convert batch").click()
+            expect(page.locator("#stage-title")).to_have_text("Processing resumes")
+            page.reload()
+            expect(page.locator("#stage-title")).to_have_text(
+                re.compile("^(Your resumes are ready|Some resumes are ready|No resumes were converted|Batch unavailable)$"),
+                timeout=1_200_000,
+            )
+            assert page.locator("#stage-title").inner_text() == "Your resumes are ready", page.locator(
+                "#message"
+            ).inner_text()
+            verify_files(page)
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            if screenshots:
+                page.screenshot(path=screenshots / "mobile-results.png", full_page=True)
+            page.get_by_role("button", name="New batch").click()
             if not live:
+                page.locator("#picker").set_input_files(paths[0])
+                page.get_by_role("button", name="Convert batch").click()
+                expect(page.locator("#stage-title")).to_have_text("Your resumes are ready", timeout=150_000)
+                expect(page.locator("#count")).to_have_text("1 / 1")
+                verify_files(page, 1, [0])
+                page.get_by_role("button", name="New batch").click()
                 paths[1].write_bytes(b"%PDF-corrupt")
+                paths[3].write_bytes(b"damaged")
                 page.locator("#picker").set_input_files(paths)
                 page.get_by_role("button", name="Convert batch").click()
-                expect(page.locator("#stage-title")).to_have_text("Batch unavailable", timeout=150_000)
-                expect(page.get_by_role("alert")).to_contain_text("Resume 2")
+                expect(page.locator("#stage-title")).to_have_text("Some resumes are ready", timeout=240_000)
+                page.reload()
+                expect(page.locator("#count")).to_have_text("3 / 5")
+                for index in (1, 3):
+                    failed = page.locator("#outputs li").nth(index)
+                    expect(failed).to_contain_text("Failed")
+                    expect(failed.get_by_role("link")).to_have_count(0)
+                verify_files(page, 5, [0, 2, 4])
+                page.get_by_role("button", name="New batch").click()
+                page.locator("#picker").set_input_files(paths[3])
+                page.get_by_role("button", name="Convert batch").click()
+                expect(page.locator("#stage-title")).to_have_text("No resumes were converted")
                 expect(page.get_by_role("link", name="Download all")).not_to_be_visible()
-                page.get_by_role("button", name="Start a new batch").click()
+                page.get_by_role("button", name="New batch").click()
                 expect(page.get_by_role("button", name="Choose files")).to_be_enabled()
             assert not errors, errors
             browser.close()
-    print("Passed browser upload, refresh, processing, five PDF previews, five DOCX downloads and ZIP.")
+    print("Passed browser upload, refresh, results, PDF previews, Word downloads and ZIP checks.")
 
 
 if __name__ == "__main__":
