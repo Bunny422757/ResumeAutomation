@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: resume-studio
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: API_KEY
+        sync: false
+      - key: STUDIO_ACCESS_USER
+        sync: false
+      - key: STUDIO_ACCESS_PASSWORD
+        sync: false

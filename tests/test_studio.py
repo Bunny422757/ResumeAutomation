@@ -47,6 +47,19 @@ class BatchTests(unittest.TestCase):
             data={"files": [(BytesIO(b"%PDF-1.4"), name) for name in names]},
         )
 
+    def test_optional_hosted_access_authentication(self):
+        with patch.dict(os.environ, {"STUDIO_REQUIRE_AUTH": "true"}, clear=False):
+            with patch.dict(os.environ, {"STUDIO_ACCESS_USER": "", "STUDIO_ACCESS_PASSWORD": ""}):
+                with self.assertRaises(RuntimeError):
+                    create_app(self.settings)
+            with patch.dict(os.environ, {"STUDIO_ACCESS_USER": "tester", "STUDIO_ACCESS_PASSWORD": "secret"}):
+                client = create_app(self.settings).test_client()
+                self.assertEqual(client.get("/").status_code, 401)
+                self.assertEqual(client.get("/api/session").status_code, 401)
+                self.assertEqual(client.get("/health").status_code, 200)
+                self.assertEqual(client.get("/", auth=("tester", "wrong")).status_code, 401)
+                self.assertEqual(client.get("/api/session", auth=("tester", "secret")).status_code, 200)
+
     def test_supported_batch_sizes(self):
         for number in (0, 6):
             with self.subTest(number=number):
