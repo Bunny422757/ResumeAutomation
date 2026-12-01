@@ -751,6 +751,36 @@ class PipelineTests(unittest.TestCase):
         paragraph = "First paragraph.\n\nSecond paragraph."
         native = (f"Client: Org 3\nProject Overview: {paragraph}\nResponsibilities:\n- Duty A\n"
                   f"Client: Another Client\nProject Overview: {paragraph}\nResponsibilities:\n- Duty B")
-        issues = source_coverage(data, SourceDocument("", [], native), repair=True)
+        additional = []
+        issues = source_coverage(data, SourceDocument("", [], native), repair=True, additional_details=additional)
         self.assertEqual(data.projects[0].description, "First paragraph. Second paragraph.")
         self.assertTrue(any("(1 missing)" in issue for issue in issues))
+        self.assertEqual(additional, [])
+
+    def test_overview_ends_before_responsibility_heading_in_second_reading(self):
+        from resume_automation.overviews import Section
+
+        data = CoforgeResumeSchema.model_validate(self.data)
+        data.projects = data.projects[:1]
+        overview = "Tracks claims. Supports renewal."
+        table = Section("Client | Org 3\nProject Overview | " + overview, overview)
+        for heading in ("My Responsibilities", "KEY RESPONSIBILITIES:", "Project Responsibilities",
+                        "Key Roles and Responsibilities"):
+            with self.subTest(heading=heading):
+                source = SourceDocument(
+                    f"Client: Org 3\nProject Overview\nTracks claims.\nSupports renewal.\n{heading}\n- Reviewed claims.",
+                    [], tables=(table,))
+                additional = []
+                source_coverage(data, source, repair=True, additional_details=additional)
+                self.assertEqual(data.projects[0].description, overview)
+                self.assertEqual(additional, [])
+
+    def test_unassigned_duties_only_add_new_bullets_once(self):
+        from resume_automation.overviews import Section
+
+        data = CoforgeResumeSchema.model_validate(self.data)
+        record = Section("My Responsibilities\n- Checked records.\n- Audited releases.", "")
+        additional = []
+        source_coverage(data, SourceDocument("", [], tables=(record, record)),
+                        repair=True, additional_details=additional)
+        self.assertEqual(additional, ["Audited releases."])

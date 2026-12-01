@@ -139,6 +139,7 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
         compare_items(f"project {i} responsibility", project.responsibilities,
                       duties or listed_items(block, RESPONSIBILITIES))
 
+    project_duties = [normalized(d) for p in data.projects for d in p.responsibilities]
     for record in source.tables:
         duties = list(listed_items(record.text, RESPONSIBILITIES))
         if duties and record not in records and not any(
@@ -146,7 +147,8 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
                 for p in data.projects):
             issues.append(f"Match source responsibilities to a project: {duties[0]!r}.")
             if additional_details is not None:
-                additional_details.extend(duties)
+                additional_details.extend(d for d in duties if not any(
+                    f" {normalized(d)} " in f" {existing} " for existing in project_duties))
 
     # Count occurrences separately in each reading. A second reading of a PDF
     # and two distinct engagements using the same overview have different meanings.
@@ -170,6 +172,11 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
         missing = count - sum(f" {value} " in f" {description} " for description in descriptions)
         if missing > 0:
             issues.append(f"Match source overview to a project: {value!r} ({missing} missing).")
-            if additional_details is not None:
-                additional_details.extend([originals[value]] * missing)
+            if additional_details is not None and missing == count:
+                additional_details.append(originals[value])
+    if additional_details is not None:
+        unique = {}
+        for detail in additional_details:
+            unique.setdefault(normalized(detail), detail)
+        additional_details[:] = unique.values()
     return issues

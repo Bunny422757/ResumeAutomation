@@ -8,7 +8,7 @@ from docx.table import _Cell
 from .presentation import DATE_RANGE, display_duration
 
 _OVERVIEW = re.compile(r"^(?:project\s+)?(?:overview|description|summary)\s*(?:[:|]\s*(.*)|$)", re.I)
-RESPONSIBILITIES = r"(?:(?:my|key|project) |roles?\s*(?:&|and)\s*)?responsibilities"
+RESPONSIBILITIES = r"(?:(?:my|key|project|primary|main|core)\s+)?(?:(?:roles?|duties)\s*(?:&|and)\s*)?responsibilities"
 _IDENTITY = re.compile(
     r"^(client(?: name)?|customer(?: name)?|organi[sz]ation(?: name)?|name of the project|"
     r"project(?: name| title|\s*#?\d+)?)\s*[:|]\s*(.+)", re.I)
@@ -74,6 +74,7 @@ def sections(text: str, responsibilities: frozenset[str] = frozenset()) -> list[
                         continue
                     if (following.casefold() in responsibilities or following.startswith("#")
                             or "|" in following or _NEXT_FIELD.match(following)
+                            or re.fullmatch(RESPONSIBILITIES, following.rstrip(" :"), re.I)
                             or _OVERVIEW.match(following) or re.match(r"^[\w &/-]{1,35}\s*:", following)):
                         break
                     parts.append(following)
