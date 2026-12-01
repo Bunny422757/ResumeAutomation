@@ -235,6 +235,7 @@ class CustomLLM(LLM):
     model: str
     endpoint_url: str
     api_key: SecretStr
+    fallback_api_key: SecretStr | None = None
     temperature: Literal[0.0] = 0.0
     top_p: Literal[1.0] = 1.0
     max_tokens: int = Field(default=4000, ge=1, le=128000)
@@ -257,17 +258,22 @@ class CustomLLM(LLM):
         }
         if stop:
             payload["stop"] = stop
+        active_key = self.api_key
+        fallback = self.fallback_api_key
         for attempt in range(6):
             try:
                 response = requests.post(
                     self.endpoint_url,
-                    headers={"Content-Type": "application/json", "X-API-KEY": self.api_key.get_secret_value()},
+                    headers={"Content-Type": "application/json", "X-API-KEY": active_key.get_secret_value()},
                     json=payload, timeout=(10, 120), allow_redirects=False,
                 )
             except (requests.ConnectionError, requests.Timeout):
                 if attempt >= 2:
                     raise
                 time.sleep(2 ** attempt)
+                continue
+            if response.status_code in (401, 403, 429) and fallback is not None and attempt < 5:
+                active_key, fallback = fallback, None
                 continue
             if getattr(response, "status_code", None) in (429, 502, 503, 504) and attempt < 5:
                 time.sleep(min(30, (2 ** attempt) * 2))
@@ -296,6 +302,7 @@ def configured_llm() -> CustomLLM:
         model=os.environ.get("MODEL_NAME", "gpt-5-2"),
         endpoint_url=os.environ.get("API_URL", API_URL),
         api_key=SecretStr(key),
+        fallback_api_key=SecretStr(fallback) if (fallback := os.environ.get("FALLBACK_API_KEY", "").strip()) else None,
         max_tokens=int(os.environ.get("MAX_TOKENS", "4000")),
     )
 

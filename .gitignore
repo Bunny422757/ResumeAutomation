@@ -1,5 +1,7 @@
 .env
 .venv/
+.test-venv/
+.uv-cache/
 .studio-venv/
 .vscode/*
 !.vscode/extensions.json

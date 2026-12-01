@@ -460,6 +460,22 @@ class PipelineTests(unittest.TestCase):
                 gateway.return_value = content
                 extract_source(SourceDocument(self.markdown, []))
 
+    @patch.dict(os.environ, {"API_KEY": "primary", "FALLBACK_API_KEY": "backup"})
+    @patch("resume_automation.extraction.requests.post")
+    def test_gateway_falls_back_on_auth_or_quota_errors(self, post):
+        from resume_automation.extraction import configured_llm
+
+        for status in (401, 403, 429):
+            with self.subTest(status=status):
+                post.reset_mock()
+                failed = Mock(status_code=status)
+                success = Mock(status_code=200, is_redirect=False)
+                success.json.return_value = {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]}
+                post.side_effect = [failed, success]
+                self.assertEqual(configured_llm().invoke("test"), "ok")
+                self.assertEqual([call.kwargs["headers"]["X-API-KEY"] for call in post.call_args_list],
+                                 ["primary", "backup"])
+
     def test_partial_conversion_requires_review(self):
         self.conversion.status.value = "partial_success"
         graph = build_graph(template_path=MASTER, output_dir=self.folder, extractor=lambda _: self.data)

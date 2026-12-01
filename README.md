@@ -40,7 +40,7 @@ On a fresh checkout, copy the example configuration:
 Copy-Item .env.example .env
 ```
 
-Open `.env` and set `API_KEY` to your Coforge gateway key. The example also contains `API_URL`, `MODEL_NAME`, and `MAX_TOKENS`. Change these when your gateway configuration requires different values. Keep `.env` private. It is ignored by Git.
+Open `.env` and set `API_KEY` to your primary Coforge gateway key. Optionally set `FALLBACK_API_KEY` to a second key for the same gateway and model. If the primary returns HTTP 401, 403, or 429, the request is retried with the fallback key. Each new request starts with the primary key. For deployment, configure both as secret environment variables in your hosting platform; keep `.env` private and do not commit keys. The example also contains `API_URL`, `MODEL_NAME`, and `MAX_TOKENS`.
 
 ### 3. Start Studio
 
@@ -144,6 +144,7 @@ Settings can be supplied through environment variables or `.env`. Empty optional
 | Setting | Purpose | Default |
 | --- | --- | --- |
 | `API_KEY` | Credential for the Coforge gateway | Required for live extraction |
+| `FALLBACK_API_KEY` | Backup credential for the same gateway | Optional |
 | `API_URL`, `MODEL_NAME`, `MAX_TOKENS` | Gateway endpoint, model, and response token budget | See `.env.example` |
 | `RESUME_INPUT_DIR`, `RESUME_OUTPUT_DIR` | Override CLI input and output paths | Local application data directory |
 | `RESUME_TEMPLATE_PATH` | Use a compatible Word template | Bundled master template |
