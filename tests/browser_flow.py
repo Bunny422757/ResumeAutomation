@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
+from hashlib import sha256
 from http.server import ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -21,6 +22,9 @@ from zipfile import ZipFile
 import pypdfium2 as pdfium
 import requests
 from docx import Document
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches, RGBColor
 from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import expect, sync_playwright
 
@@ -47,8 +51,27 @@ def fixtures(root):
             )
         path = folder / "resume.docx"
         document = Document()
-        for line in lines:
-            document.add_paragraph(line)
+        if i == 1:
+            # A design-tool-style export: searchable, independently positioned
+            # text in two columns, with a colored title band and a side panel.
+            table = document.add_table(rows=1, cols=2)
+            table.autofit = False
+            left, right = table.rows[0].cells
+            for cell, width, color in [(left, 4.3, "EDF2F7"), (right, 2.1, "D6E7ED")]:
+                cell.width = Inches(width)
+                shade = OxmlElement("w:shd")
+                shade.set(qn("w:fill"), color)
+                cell._tc.get_or_add_tcPr().append(shade)
+            left.paragraphs[0].add_run(name).bold = True
+            left.add_paragraph(lines[1])
+            left.add_paragraph(lines[2])
+            # Offset the sidebar so the text layer has distinct reading regions.
+            right.paragraphs[0].paragraph_format.space_before = Inches(1.5)
+            right.paragraphs[0].add_run(lines[3]).font.color.rgb = RGBColor.from_string("214F62")
+            right.add_paragraph(lines[4])
+        else:
+            for line in lines:
+                document.add_paragraph(line)
         document.save(path)
         if i == 1:
             path = render_preview(path, folder)
@@ -103,7 +126,9 @@ def server(folder, live):
             proc.wait(timeout=10)
 
 
-def verify_files(page, total=5, successful=range(5)):
+def verify_files(page, total=5, successful=range(5), template="Template 1"):
+    expect(page.locator("#applied-template")).to_have_text(template)
+    packages = {}
     rows = page.locator("#outputs li")
     expect(rows).to_have_count(total)
     for i in successful:
@@ -119,6 +144,8 @@ def verify_files(page, total=5, successful=range(5)):
         with pdfium.PdfDocument(response.body()) as pdf:
             text = pdf[0].get_textpage().get_text_bounded()
             assert name in text, (i + 1, name, text[:75])
+            if template == "Template 2":
+                assert "2024 Coforge" in text and "Professional Summary:" in text
             if len(pdf) > 1:
                 page.get_by_role("button", name="Next page").click()
                 expect(page.locator("#page-number")).to_contain_text("Page 2")
@@ -128,17 +155,40 @@ def verify_files(page, total=5, successful=range(5)):
         with page.expect_download() as event:
             item.get_by_role("link", name="Download").click()
         doc = Document(event.value.path())
-        assert doc.tables[0].cell(0, 0).text.strip() == name
-        assert SUMMARY in doc.tables[0].cell(1, 0).text
-        if i == 4:
-            assert len(doc.tables) == 6
+        if template == "Template 1":
+            assert doc.tables[0].cell(0, 0).text.strip() == name
+            assert SUMMARY in doc.tables[0].cell(1, 0).text
+            if i == 4:
+                project_tables = [t for t in doc.tables if len(t.rows) >= 5
+                                  and t.rows[2].cells[0].text.strip() == "Duration"]
+                assert len(project_tables) == 3
+                for project, table in zip(facts(name)["projects"], project_tables):
+                    cells = " ".join(c.text for row in table.rows for c in row.cells)
+                    assert project["project_title"] in cells, project["project_title"]
+        else:
+            assert doc.sections[0].header.paragraphs[0].text.strip() == name
+            headings = [p.text for p in doc.paragraphs if p.style.name == "Resume Section"]
+            assert headings[:2] == ["Professional Summary:", "Technical Skills:"], headings
+            assert any(SUMMARY in p.text for p in doc.paragraphs)
+            assert len(doc.tables) == 0
+            if i == 4:
+                assert "Project Details:" in headings
+        with ZipFile(event.value.path()) as package:
+            digest = sha256()
+            for part in sorted(package.namelist()):
+                digest.update(part.encode() + b"\0" + sha256(package.read(part)).digest())
+            packages[name] = digest.hexdigest()
     with page.expect_download() as event:
         page.get_by_role("link", name="Download all").click()
     with ZipFile(event.value.path()) as archive:
         assert len(set(archive.namelist())) == len(successful)
         for i, filename in zip(successful, archive.namelist()):
             doc = Document(BytesIO(archive.read(filename)))
-            assert doc.tables[0].cell(0, 0).text.strip() == NAMES[i]
+            if template == "Template 1":
+                assert doc.tables[0].cell(0, 0).text.strip() == NAMES[i]
+            else:
+                assert doc.sections[0].header.paragraphs[0].text.strip() == NAMES[i]
+    return packages
 
 
 def run(live=False, screenshots=None, base_url=None):
@@ -161,6 +211,10 @@ def run(live=False, screenshots=None, base_url=None):
             page.get_by_role("button", name="Preview the template").click()
             expect(page.locator("#frame")).to_be_visible()
             page.keyboard.press("Escape")
+            page.locator("#picker").set_input_files({
+                "name": "unsupported.zip", "mimeType": "application/zip", "buffer": b"test"
+            })
+            expect(page.get_by_role("alert")).to_contain_text("unsupported format")
             page.locator("#picker").set_input_files(paths[:4])
             expect(page.get_by_role("button", name="Convert batch")).to_be_enabled()
             page.locator("#picker").set_input_files(paths[3:])
@@ -176,7 +230,28 @@ def run(live=False, screenshots=None, base_url=None):
             assert page.locator("#stage-title").inner_text() == "Your resumes are ready", page.locator(
                 "#message"
             ).inner_text()
-            verify_files(page)
+            baseline = verify_files(page)
+            first = page.evaluate("sessionStorage.getItem('coforge.activeBatch')")
+            page.get_by_role("button", name="New batch").click()
+            page.locator("#picker").set_input_files(paths[:4])
+            page.get_by_role("radio", name=re.compile("Template 2")).check()
+            expect(page.locator("#convert")).to_be_disabled()
+            expect(page.locator("#layout-hint")).to_contain_text("Add 1 more")
+            page.locator("#picker").set_input_files(paths[4:])
+            page.get_by_role("button", name="Preview the template").click()
+            expect(page.locator("#frame")).to_have_attribute("src", "/assets/template2-page.webp")
+            page.keyboard.press("Escape")
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/batches")) as post:
+                page.locator("#convert").click()
+            second = post.value.json()["id"]
+            assert first != second
+            expect(page.locator("#slot-progress li")).to_have_count(5)
+            page.reload()
+            expect(page.locator("#stage-title")).to_have_text("Your resumes are ready", timeout=300_000)
+            converted = verify_files(page, template="Template 2")
+            assert all(baseline[n] != converted[n] for n in NAMES)
+            assert page.request.get("/api/batches/" + first).json()["template_id"] == "template1"
+            assert page.request.get("/api/batches/" + second).json()["template_id"] == "template2"
             page.set_viewport_size({"width": 390, "height": 844})
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             if screenshots:
@@ -187,7 +262,8 @@ def run(live=False, screenshots=None, base_url=None):
                 page.get_by_role("button", name="Convert batch").click()
                 expect(page.locator("#stage-title")).to_have_text("Your resumes are ready", timeout=150_000)
                 expect(page.locator("#count")).to_have_text("1 / 1")
-                verify_files(page, 1, [0])
+                again = verify_files(page, 1, [0])
+                assert again[NAMES[0]] == baseline[NAMES[0]]
                 page.get_by_role("button", name="New batch").click()
                 paths[1].write_bytes(b"%PDF-corrupt")
                 paths[3].write_bytes(b"damaged")
@@ -210,7 +286,7 @@ def run(live=False, screenshots=None, base_url=None):
                 expect(page.get_by_role("button", name="Choose files")).to_be_enabled()
             assert not errors, errors
             browser.close()
-    print("Passed browser upload, refresh, results, PDF previews, Word downloads and ZIP checks.")
+    print("Passed both five-file layouts, template switching, refresh, per-file previews, Word and ZIP.")
 
 
 if __name__ == "__main__":
