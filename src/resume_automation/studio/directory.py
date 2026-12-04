@@ -7,21 +7,24 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from ..template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
 from .config import Settings
 from .conversion import render_document
 from .uploads import BatchError, batch_member_name, read_upload, require_batch_size
 
 
-def _convert_file(path, slot, root, template):
+def _convert_file(path, slot, root, template, template_id=DEFAULT_TEMPLATE_ID):
     with path.open("rb") as stream:
         upload = read_upload(path.name, stream, Settings.load().file_mb)
     folder = root / str(slot)
     folder.mkdir()
-    render_document(upload.suffix, upload.content, folder, template)
+    render_document(upload.suffix, upload.content, folder, template, template_id=template_id)
 
 
-def convert_directory(files, output, template, workers):
-    require_batch_size(files)
+def convert_directory(files, output, template, workers, template_id=DEFAULT_TEMPLATE_ID):
+    template_id = canonical_id(template_id)
+    get_template(template_id)
+    require_batch_size(files, template_id)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output, prefix=".pending-") as scratch:
@@ -35,7 +38,7 @@ def convert_directory(files, output, template, workers):
             try:
                 result = subprocess.run(
                     [sys.executable, "-m", "resume_automation.studio.directory",
-                     str(path), str(slot), str(root), str(template)],
+                     str(path), str(slot), str(root), str(template), template_id],
                     capture_output=True, timeout=timeout, check=False,
                 )
             except subprocess.TimeoutExpired:
@@ -57,6 +60,8 @@ def convert_directory(files, output, template, workers):
                 target = documents / batch_member_name(slot, document.name, used)
                 target.parent.mkdir(exist_ok=True)
                 document.rename(target)
+                if template_id == TEMPLATE2_ID:
+                    document.with_suffix(".pdf").rename(target.with_suffix(".pdf"))
         if not any(documents.iterdir()):
             raise BatchError("No resumes were converted.")
         destination = output / f"batch-{uuid4().hex}"
@@ -65,9 +70,9 @@ def convert_directory(files, output, template, workers):
 
 
 if __name__ == "__main__":
-    path, slot, root, template = sys.argv[1:]
+    path, slot, root, template, *selection = sys.argv[1:]
     try:
-        _convert_file(Path(path), int(slot), Path(root), Path(template))
+        _convert_file(Path(path), int(slot), Path(root), Path(template), *selection)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, BatchError) else f"Conversion failed ({type(exc).__name__})."
         sys.stdout.buffer.write(reason.encode("utf-8"))

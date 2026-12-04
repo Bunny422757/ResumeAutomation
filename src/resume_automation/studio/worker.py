@@ -14,6 +14,7 @@ import requests
 from pydantic import ValidationError
 
 from ..extraction import GatewayOutputError, validation_paths
+from ..template_registry import TEMPLATE2_ID
 from .config import Settings
 from .conversion import convert
 from .store import Store
@@ -27,7 +28,8 @@ def process_slot(store, batch, lease, slot, folder):
     target = folder / str(slot)
     target.mkdir(parents=True)
     try:
-        result = convert(source["suffix"], source["source"], target, store.settings.template)
+        result = convert(source["suffix"], source["source"], target, store.settings.template,
+                         template_id=source["template_id"])
     except Exception as exc:
         location = traceback.extract_tb(exc.__traceback__)[-1]
         log.error("Conversion failed batch=%s slot=%s error_type=%s function=%s line=%s",
@@ -94,7 +96,14 @@ def run_slot(store, batch, lease, slot, folder):
     documents = [p for p in (folder / str(slot)).glob("*.docx") if not p.name.startswith(("~$", ".~lock."))]
     if len(documents) == 1 and slot in store.pending(batch):
         document = documents[0]
-        store.save(batch, lease, slot, document.name, document.read_bytes(), None, 1)
+        pdf = document.with_suffix(".pdf")
+        preview = None
+        if store.source(batch, slot)["template_id"] == TEMPLATE2_ID:
+            if not pdf.is_file():
+                store.fail_slot(batch, lease, slot, message)
+                return
+            preview = pdf.read_bytes()
+        store.save(batch, lease, slot, document.name, document.read_bytes(), preview, 1)
     else:
         store.fail_slot(batch, lease, slot, message)
 

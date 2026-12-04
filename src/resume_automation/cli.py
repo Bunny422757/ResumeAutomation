@@ -16,6 +16,7 @@ from .schema import CoforgeResumeSchema
 from .studio.config import FORMATS
 from .studio.directory import convert_directory
 from .studio.uploads import BatchError
+from .template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
 
 
 def discover(folder):
@@ -44,22 +45,27 @@ def discover(folder):
 _thread_locks = [Lock() for _ in range(64)]
 
 
-def _source_digest(path: Path) -> str:
+def _source_digest(path: Path, template_id=DEFAULT_TEMPLATE_ID) -> str:
     digest = sha256(b"coforge-v7\0")
+    if template_id != DEFAULT_TEMPLATE_ID:
+        # Domain-separate new layouts from every legacy v7 source digest.
+        digest = sha256(b"coforge-template\0" + template_id.encode() + b"\0")
     with path.open("rb") as source:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
 
 
-def process(graph, path, approve_all=False):
+def process(graph, path, approve_all=False, *, template_id=DEFAULT_TEMPLATE_ID):
     # Regenerate with the current extraction and layout after the format upgrade.
-    digest = _source_digest(path)
+    template_id = canonical_id(template_id)
+    get_template(template_id)
+    digest = _source_digest(path, template_id)
     with _thread_locks[int(digest[:2], 16) % len(_thread_locks)]:
-        return _process_thread(graph, path, approve_all, digest)
+        return _process_thread(graph, path, approve_all, digest, template_id)
 
 
-def _process_thread(graph, path, approve_all, digest):
+def _process_thread(graph, path, approve_all, digest, template_id):
     config = {"configurable": {"thread_id": digest}}
     snapshot = graph.get_state(config)
     if snapshot.values.get("extracted_data") and (
@@ -78,14 +84,15 @@ def _process_thread(graph, path, approve_all, digest):
         result = {"__interrupt__": snapshot.interrupts}
     elif snapshot.next:
         result = graph.invoke(None, config)
-    elif snapshot.values and Path(snapshot.values["output_docx_path"]).is_file():
+    elif (snapshot.values and Path(snapshot.values["output_docx_path"]).is_file()
+          and (template_id != TEMPLATE2_ID or Path(snapshot.values["output_pdf_path"]).is_file())):
         return f"Generated {snapshot.values['output_docx_path']}"
     elif snapshot.values:
         # Re-render a removed output from the approved checkpoint.
         graph.update_state(config, {"validation_passed": True}, as_node="review")
         result = graph.invoke(None, config)
     else:
-        result = graph.invoke({"file_path": str(path.resolve())}, config)
+        result = graph.invoke({"file_path": str(path.resolve()), "template_id": template_id}, config)
     if result.get("__interrupt__"):
         if not approve_all or result["__interrupt__"][0].value.get("coverage_issues"):
             return f"Review {digest}"
@@ -100,6 +107,8 @@ def main():
     parser.add_argument("--inputs", type=Path, default=INPUT_DIR,
                         help="Resume file or directory (default: local_data/incoming)")
     parser.add_argument("--template", type=Path, default=MASTER_TEMPLATE)
+    parser.add_argument("--template-id", type=canonical_id, choices=(DEFAULT_TEMPLATE_ID, TEMPLATE2_ID),
+                        default=DEFAULT_TEMPLATE_ID, help="Layout: template1 (default) or template2")
     parser.add_argument("--output", type=Path, default=OUTPUT_DIR)
     parser.add_argument("--workers", type=int, default=3)
     mode = parser.add_mutually_exclusive_group()
@@ -116,7 +125,7 @@ def main():
         try:
             files = discover(args.inputs)
             if not resolve_input_path(args.inputs).is_file():
-                print(f"Generated {convert_directory(files, args.output, args.template, args.workers)}")
+                print(f"Generated {convert_directory(files, args.output, args.template, args.workers, args.template_id)}")
                 return 0
         except (ValueError, BatchError) as exc:
             parser.error(str(exc))
@@ -125,7 +134,7 @@ def main():
         graph = build_graph(saver, args.template, args.output)
         if not thread:
             try:
-                status = process(graph, files[0], args.approve_all)
+                status = process(graph, files[0], args.approve_all, template_id=args.template_id)
                 print(status)
                 return int(args.approve_all and status.startswith("Review "))
             except Exception as exc:
@@ -140,8 +149,9 @@ def main():
             return 0
         decision = {"approved": True}
         if args.corrected:
-            decision["corrected_payload"] = CoforgeResumeSchema.model_validate_json(
-                args.corrected.read_text(encoding="utf-8-sig")).model_dump()
+            raw = args.corrected.read_text(encoding="utf-8-sig")
+            decision["corrected_payload"] = (json.loads(raw) if "source_records" in pending[0].value
+                                             else CoforgeResumeSchema.model_validate_json(raw).model_dump())
         result = graph.invoke(Command(resume=decision), config)
         if result.get("__interrupt__"):
             print(json.dumps(result["__interrupt__"][0].value, indent=2))

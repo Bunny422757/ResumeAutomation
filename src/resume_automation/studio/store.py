@@ -5,13 +5,14 @@ import time
 from contextlib import contextmanager
 from uuid import uuid4
 
+from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .uploads import BatchError, fingerprint, require_batch_size
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL, fingerprint TEXT NOT NULL,
     state TEXT NOT NULL, created REAL NOT NULL, expires REAL, lease TEXT, lease_until REAL,
-    attempts INTEGER NOT NULL DEFAULT 0, error TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0, error TEXT, template_id TEXT NOT NULL DEFAULT 'template_1',
     UNIQUE(owner, request_key)
 );
 CREATE TABLE IF NOT EXISTS files (
@@ -52,18 +53,22 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             if "error" not in {r["name"] for r in db.execute("PRAGMA table_info(files)")}:
                 db.execute("ALTER TABLE files ADD COLUMN error TEXT")
+            if "template_id" not in {r["name"] for r in db.execute("PRAGMA table_info(batches)")}:
+                db.execute("ALTER TABLE batches ADD COLUMN template_id TEXT NOT NULL DEFAULT 'template_1'")
 
-    def submit(self, owner, key, uploads):
-        require_batch_size(uploads)
+    def submit(self, owner, key, uploads, template_id=DEFAULT_TEMPLATE_ID):
+        template_id = canonical_id(template_id)
+        get_template(template_id)
+        require_batch_size(uploads, template_id)
         signature = fingerprint(uploads)
         with self.connection(write=True) as db:
             now = time.time()
             db.execute("DELETE FROM batches WHERE expires <= ?", (now,))
             previous = db.execute(
-                "SELECT id, fingerprint FROM batches WHERE owner=? AND request_key=?", (owner, key)
+                "SELECT id, fingerprint, template_id FROM batches WHERE owner=? AND request_key=?", (owner, key)
             ).fetchone()
             if previous:
-                if previous["fingerprint"] != signature:
+                if previous["fingerprint"] != signature or previous["template_id"] != template_id:
                     raise BatchError("This submission key already belongs to a different batch.", 409)
                 return previous["id"]
             active = db.execute(
@@ -73,9 +78,9 @@ class Store:
                 raise BatchError("The conversion queue is full. Try again shortly.", 503)
             batch = uuid4().hex
             db.execute(
-                """INSERT INTO batches(id,owner,request_key,fingerprint,state,created,expires)
-                          VALUES(?,?,?,?,'queued',?,?)""",
-                (batch, owner, key, signature, now, now + self.settings.retention_hours * 3600),
+                """INSERT INTO batches(id,owner,request_key,fingerprint,state,created,expires,template_id)
+                          VALUES(?,?,?,?,'queued',?,?,?)""",
+                (batch, owner, key, signature, now, now + self.settings.retention_hours * 3600, template_id),
             )
             db.executemany(
                 "INSERT INTO files(batch,slot,name,suffix,source,error) VALUES(?,?,?,?,?,?)",
@@ -142,7 +147,8 @@ class Store:
     def source(self, batch, slot):
         with self.connection() as db:
             return db.execute(
-                "SELECT name,suffix,source FROM files WHERE batch=? AND slot=?", (batch, slot)
+                """SELECT name,suffix,source,template_id FROM files JOIN batches ON files.batch=batches.id
+                   WHERE batch=? AND slot=?""", (batch, slot)
             ).fetchone()
 
     def renew(self, batch, lease):
@@ -181,7 +187,7 @@ class Store:
     def status(self, batch, owner):
         with self.connection() as db:
             row = db.execute(
-                """SELECT state,error FROM batches WHERE id=? AND owner=?
+                """SELECT state,error,template_id FROM batches WHERE id=? AND owner=?
                                 AND (expires IS NULL OR expires>?)""",
                 (batch, owner, time.time()),
             ).fetchone()
@@ -195,12 +201,18 @@ class Store:
         failed = sum(f["error"] is not None for f in files)
         result = dict(id=batch, **dict(row), total=len(files), completed=sum(f["done"] for f in files),
                       failed=len(files) if row["state"] == "failed" else failed)
+        result["template_id"] = row["template_id"].replace("_", "")
         if row["state"] in ("complete", "partial", "failed"):
             result["files"] = [
                 dict(slot=f["slot"], name=f["name"], filename=f["output_name"], review=bool(f["warnings"]),
                      preview=bool(f["preview"]), error=f["error"] or row["error"])
                 for f in files
             ]
+            for f in result["files"]:
+                base = f"/api/batches/{batch}/files/{f['slot']}"
+                f.update(status="failed" if f["error"] else "complete",
+                         download_url=None if f["error"] else base + "/download",
+                         preview_url=base + "/preview" if f["preview"] else None)
         return result
 
     def artifact(self, batch, owner, slot, *, preview):

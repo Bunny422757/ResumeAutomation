@@ -26,7 +26,9 @@ from resume_automation.paths import resolve_input_path
 from resume_automation.pipeline import build_graph, verify
 from resume_automation.presentation import display_duration, resume_filename
 from resume_automation.schema import CoforgeResumeSchema
+from resume_automation.studio.conversion import render_document
 from resume_automation.template_engine import populate_coforge_document
+from resume_automation.template_registry import TEMPLATE_REGISTRY, ResumeTemplate
 
 
 def payload():
@@ -45,6 +47,41 @@ def router_json(data):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_template_one_package_matches_pre_registry_output(self):
+        # Hash every uncompressed part of the pre-refactor DOCX (including media
+        # and relationships). ZIP compression can differ between platforms.
+        expected = "4f3d7165b6a0b448c95f606c150e14cca096a3f916328a3dc87eb3e9acaa852d"
+        bundled = Path(__file__).resolve().parents[1] / "src/resume_automation/resources/master_template.docx"
+        source = SourceDocument("Test Candidate", [])
+        graph = build_graph(template_path=bundled, output_dir=self.folder, extractor=lambda _: self.data)
+        with patch("resume_automation.pipeline.load_source_with_docling", return_value=source):
+            status = process(graph, self.source, True)
+        with patch("resume_automation.studio.conversion.extract_source", return_value=self.data):
+            studio, _ = render_document(".txt", b"Test Candidate", self.folder, bundled,
+                                        template_id="template_1")
+        for path in (Path(status.removeprefix("Generated ")), studio):
+            with self.subTest(path=path):
+                self.assertEqual(path.name, "Test Candidate - Engineer.docx")
+                digest = sha256()
+                with ZipFile(path) as package:
+                    for name in sorted(package.namelist()):
+                        digest.update(name.encode() + b"\0" + sha256(package.read(name)).digest())
+                self.assertEqual(digest.hexdigest(), expected)
+
+    def test_registry_selects_layout_and_isolates_checkpoints(self):
+        renderer = Mock(side_effect=populate_coforge_document)
+        fixture = ResumeTemplate(MASTER, lambda _: "Alternate.docx", renderer)
+        graph = build_graph(output_dir=self.folder, extractor=lambda _: self.data)
+        with patch.dict(TEMPLATE_REGISTRY, fixture=fixture):
+            default = process(graph, self.source, True)
+            alternate = process(graph, self.source, True, template_id="fixture")
+            self.assertNotEqual(Path(default).parent, Path(alternate).parent)
+            self.assertEqual(Path(alternate).name, "Alternate.docx")
+            self.assertEqual(process(graph, self.source, template_id="fixture"), alternate)
+            renderer.assert_called_once()
+        with self.assertRaisesRegex(ValueError, "Unknown resume template"):
+            process(graph, self.source, template_id="fixture")
+
     def test_discover_single_resume_and_folder(self):
         other = self.folder / "another resume.PDF"
         other.touch()

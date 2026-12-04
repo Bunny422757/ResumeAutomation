@@ -22,7 +22,10 @@ def main():
     stop = Event()
     thread = None
     if args.mode != "web":
-        configured_llm()
+        if os.getenv("API_KEY", "").strip():
+            configured_llm()
+        else:
+            logging.getLogger(__name__).info("Template 2 is available locally. Template 1 requires API_KEY.")
         if not settings.template.is_file():
             parser.error("The configured Word template is missing.")
     try:

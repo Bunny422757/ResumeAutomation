@@ -35,7 +35,7 @@ def word_lines(container):
                 yield " | ".join("\n".join(word_lines(_Cell(cell, block))) for cell in row._tr.tc_lst)
 
 
-def read_word(content):
+def read_word(content, capture=None):
     doc = Document(BytesIO(content))
     lines = list(word_lines(doc))
     if len(" ".join(lines).strip()) < 32:
@@ -52,10 +52,12 @@ def read_word(content):
     paragraphs.extend(doc.element.body.xpath(".//w:txbxContent//w:p"))
     extra = ["".join(p.xpath(".//w:t/text()")).strip() for p in paragraphs]
     warnings = ["Review embedded graphics."] if doc.element.body.xpath(".//w:drawing | .//w:pict") else []
+    if capture:
+        capture(doc, lines)
     return SourceDocument("\n".join([*dict.fromkeys(extra), *lines]), warnings, tables=word_sections(doc))
 
 
-def read_pdf(content):
+def read_pdf(content, capture=None):
     pages = []
     scanned = False
     with pdfium.PdfDocument(content) as document:
@@ -69,7 +71,8 @@ def read_pdf(content):
                 finally:
                     text_page.close()
                 width, height = page.get_size()
-                if len(text) < 32 or (len(text) < 500 and has_large_image(page, width * height)):
+                use_ocr = len(text) < 32 or (len(text) < 500 and has_large_image(page, width * height))
+                if use_ocr:
                     if min(width, height) <= 0 or width * height * 4 > MAX_PIXELS:
                         raise BatchError("A PDF page exceeds the rendering limit.")
                     bitmap = page.render(scale=2)
@@ -79,6 +82,8 @@ def read_pdf(content):
                         bitmap.close()
                     scanned = True
                 pages.append(text)
+                if capture:
+                    capture(page, len(pages), text, use_ocr)
             finally:
                 page.close()
     return SourceDocument(
@@ -96,17 +101,17 @@ def has_large_image(page, area):
     return False
 
 
-def load_source(suffix, content):
+def load_source(suffix, content, *, capture_pdf=None, capture_word=None):
     try:
         if suffix == ".docx":
-            source = read_word(content)
+            source = read_word(content, capture_word)
         elif suffix in WRITER_FORMATS:
             with TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 original = folder / ("resume" + suffix)
                 original.write_bytes(content)
                 normalized = writer_export(original, folder, "docx:Office Open XML Text")
-                source = read_word(normalized.read_bytes())
+                source = read_word(normalized.read_bytes(), capture_word)
         elif suffix in TEXT_FORMATS:
             text = decode_text(content)
             if suffix in {".html", ".htm"}:
@@ -118,7 +123,7 @@ def load_source(suffix, content):
                 text = root.text_content()
             source = SourceDocument(text, [])
         elif suffix == ".pdf":
-            source = read_pdf(content)
+            source = read_pdf(content, capture_pdf)
         else:
             with Image.open(BytesIO(content)) as image:
                 frame_count = getattr(image, "n_frames", 1)

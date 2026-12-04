@@ -11,6 +11,7 @@ import pypdfium2 as pdfium
 from flask import Flask, jsonify, request, send_file
 from werkzeug.exceptions import HTTPException
 
+from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .config import FORMATS, MAX_BATCH_SIZE, Settings
 from .store import Store
 from .uploads import BatchError, batch_member_name, read_batch_upload, require_batch_size
@@ -99,6 +100,8 @@ def create_app(settings=None):
             batchSize=MAX_BATCH_SIZE,
             minBatchSize=1,
             maxBatchSize=MAX_BATCH_SIZE,
+            templates=[dict(id="template1", minBatchSize=1, maxBatchSize=MAX_BATCH_SIZE),
+                       dict(id="template2", minBatchSize=MAX_BATCH_SIZE, maxBatchSize=MAX_BATCH_SIZE)],
             fileMB=settings.file_mb,
             extensions=sorted(FORMATS),
             retentionHours=settings.retention_hours,
@@ -122,11 +125,19 @@ def create_app(settings=None):
         except ValueError as exc:
             raise BatchError("Provide a UUID submission key.", 400) from exc
         files = request.files.getlist("files")
-        if set(request.files) - {"files"} or request.form:
+        if set(request.files) - {"files"} or set(request.form) - {"template_id"}:
             raise BatchError("Upload resumes using the files field.")
-        require_batch_size(files)
+        selections = request.form.getlist("template_id") + request.args.getlist("template_id")
+        if len(selections) > 1:
+            raise BatchError("Choose one template_id for the batch.")
+        template_id = canonical_id(selections[0] if selections else DEFAULT_TEMPLATE_ID)
+        try:
+            get_template(template_id)
+        except ValueError as exc:
+            raise BatchError("Unknown template_id. Choose template1 or template2.") from exc
+        require_batch_size(files, template_id)
         uploads = [read_batch_upload(f, settings.file_mb) for f in files]
-        batch = store.submit(client, str(key), uploads)
+        batch = store.submit(client, str(key), uploads, template_id)
         return jsonify(id=batch), 202, {"Location": f"/api/batches/{batch}"}
 
     @app.get("/api/batches/<batch>")

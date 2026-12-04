@@ -1,14 +1,14 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pypdfium2 as pdfium
 
 from ..coverage import source_coverage
 from ..extraction import extract_source
-from ..presentation import resume_filename
 from ..schema import CoforgeResumeSchema
-from ..template_engine import populate_coforge_document
+from ..template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
 from ..validation import verify
 from .office import writer_export
 from .sources import load_source
@@ -30,7 +30,26 @@ def render_preview(document, folder):
     return preview
 
 
-def render_document(suffix, content, folder, template):
+def render_document(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID):
+    layout = get_template(template_id)
+    if canonical_id(template_id) == TEMPLATE2_ID:
+        from ..pipeline import build_graph
+
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=folder) as tmp:
+            source_file = Path(tmp) / ("source" + suffix)
+            source_file.write_bytes(content)
+            result = build_graph(output_dir=tmp).invoke(
+                {"file_path": str(source_file), "template_id": TEMPLATE2_ID},
+                {"configurable": {"thread_id": "slot"}},
+            )
+            if result.get("__interrupt__"):
+                raise BatchError("Review required. " + " ".join(result["flagged_issues"]))
+            pdf = Path(result["output_pdf_path"])
+            word = Path(result["output_docx_path"])
+            pdf.replace(folder / pdf.name)
+            return word.replace(folder / word.name), 0
     source = load_source(suffix, content)
     data = CoforgeResumeSchema.model_validate(extract_source(source))
     additional_details = []
@@ -43,12 +62,14 @@ def render_document(suffix, content, folder, template):
     warnings = verify(data, source, coverage)
     if not data.full_name.strip():
         data.full_name = "Candidate Profile"
-    document = populate_coforge_document(data, template, folder / resume_filename(data), additional_details=additional_details)
+    document = layout.write(data, folder, master=template, additional_details=additional_details)
     return document, len(warnings)
 
 
-def convert(suffix, content, folder, template):
-    document, warnings = render_document(suffix, content, folder, template)
+def convert(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID):
+    document, warnings = render_document(suffix, content, folder, template, template_id=template_id)
+    if canonical_id(template_id) == TEMPLATE2_ID:
+        return Result(document, document.with_suffix(".pdf"), warnings)
     try:
         preview = render_preview(document, folder)
     except Exception as exc:

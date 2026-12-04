@@ -131,7 +131,9 @@ def read_batch_upload(file, file_mb):
         return Upload(label, "", b"", message, digest.digest())
 
 
-def require_batch_size(items):
+def require_batch_size(items, template_id=None):
+    if template_id in ("template2", "template_2") and len(items) != MAX_BATCH_SIZE:
+        raise BatchError(f"Select exactly {MAX_BATCH_SIZE} resumes for a Template 2 batch.")
     if not 1 <= len(items) <= MAX_BATCH_SIZE:
         raise BatchError("Select one to five resumes for each batch.")
 
