@@ -20,6 +20,9 @@ coverage.xml
 *.sqlite3*
 local_data/
 artifacts/
+# Local reference studies identify candidates and their employment history.
+/docs/template2_spec.md
+/docs/template2_validation.md
 Inputs/
 output/
 ~$*

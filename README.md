@@ -1,8 +1,8 @@
 # Coforge Resume Converter
 
-The Coforge Resume Converter turns existing resumes into editable Word documents using a common Coforge template. It combines document parsing, optical character recognition (OCR), large language model (LLM) extraction, source verification, and document generation.
+The Coforge Resume Converter turns existing resumes into editable Word documents in either of two Coforge layouts. It combines document parsing, optical character recognition (OCR), large language model (LLM) extraction, source verification, and document generation.
 
-The browser-based Studio accepts one to five resumes per batch. Each file is processed independently, so a failed file does not prevent successful files from being downloaded. The project also provides a command-line interface (CLI), including a LangGraph workflow for reviewing a single resume.
+Studio accepts one to five resumes for Template 1 and exactly five for Template 2. Each file is processed independently, so a failed file does not prevent successful files from being downloaded. The project also provides a command-line interface (CLI), including a LangGraph workflow for reviewing a single resume.
 
 ## Contents
 
@@ -12,6 +12,7 @@ For an Oracle Cloud Always Free deployment, see the [step-by-step deployment gui
 - [Use Studio](#use-studio)
 - [Supported files and limits](#supported-files-and-limits)
 - [How conversion works](#how-conversion-works)
+- [Adding a template](#adding-a-template)
 - [LangGraph review workflow](#langgraph-review-workflow)
 - [Command-line usage](#command-line-usage)
 - [Configuration](#configuration)
@@ -42,7 +43,9 @@ On a fresh checkout, copy the example configuration:
 Copy-Item .env.example .env
 ```
 
-Open `.env` and set `API_KEY` to your primary Coforge gateway key. Optionally set `FALLBACK_API_KEY` to a second key for the same gateway and model. If the primary returns HTTP 401, 403, or 429, the request is retried with the fallback key. Each new request starts with the primary key. For deployment, configure both as secret environment variables in your hosting platform; keep `.env` private and do not commit keys. The example also contains `API_URL`, `MODEL_NAME`, and `MAX_TOKENS`.
+For Template 1, open `.env` and set `API_KEY` to your primary Coforge gateway key. Optionally set `FALLBACK_API_KEY` to a second key for the same gateway and model. If the primary returns HTTP 401, 403, or 429, the request is retried with the fallback key. Each new request starts with the primary key. For deployment, configure both as secret environment variables in your hosting platform; keep `.env` private and do not commit keys. The example also contains `API_URL`, `MODEL_NAME`, and `MAX_TOKENS`.
+
+Template 2 uses local extraction and can run without a gateway key.
 
 ### 3. Start Studio
 
@@ -56,12 +59,12 @@ For a demonstration with fictional resumes and a local mock gateway, run the VS 
 
 ## Use Studio
 
-1. Open Studio and select one to five resume files.
-2. Submit the batch and wait while the status updates. Each resume has its own result.
+1. Upload or drop up to five resumes. Select **Template 1** for the profile and project tables or **Template 2** for the left-logo layout with section headings and bullet lists. Each card has a thumbnail. **Preview the template** opens the selected layout.
+2. Select **Convert batch** once the file count meets the selected layout’s rule. Each file shows its own queue, conversion or failure status. Refreshing the tab restores the batch and its template from the server.
 3. Preview a completed resume in the browser, then download its editable DOCX file. You can also download the successful files together as a ZIP.
 4. Review the output against the original, especially scanned text, dates, project descriptions, and any reported warnings.
 
-If one file fails, the other successful files remain available. If PDF preview creation fails after the Word document was generated, the DOCX remains available for download. Browser results expire after 24 hours by default.
+If one file fails, the other successful files remain available. Template 1 can still deliver a Word file if the PDF preview fails. Template 2 publishes a matched Word/PDF pair. Use **Open PDF** in a file preview to view or save the PDF, and **Download all** for a ZIP of the successful Word documents. **New batch** resets the selection to Template 1. Browser results expire after 24 hours by default.
 
 ## Supported files and limits
 
@@ -71,7 +74,9 @@ Searchable PDFs use their text layer. Pages that appear to be scanned, as well a
 
 ## How conversion works
 
-The process is an **AI-assisted document pipeline**. Each stage has a specific job:
+The browser reads layout choices and limits from `GET /api/session`. It sends one `template_id` with the multipart `files` to `POST /api/batches`. SQLite binds the selection to the batch and its idempotency key. Status, previews and downloads are scoped to the batch and browser session. Requests without a selection use Template 1.
+
+Template 1 uses the following pipeline.
 
 1. **Upload and validation.** The browser sends files to the local Flask application. The server checks the batch size, supported formats, file size, and file content. A session cookie associates the batch with the browser.
 2. **Queue and worker.** A SQLite database stores batch status and results. A background worker claims a batch using a lease, then starts a separate, time-limited process for each resume. This process isolation helps contain crashes and timeouts. The worker records successes and failures independently.
@@ -82,11 +87,17 @@ The process is an **AI-assisted document pipeline**. Each stage has a specific j
 7. **Verification and publication.** The generated Word package is reopened and its destination cells are checked before the completed file is published. Studio then asks LibreOffice to create a PDF preview. PDFium renders preview pages for the browser.
 8. **Download.** Studio stores the successful document and any preview in the batch database. The browser can download each DOCX or a ZIP of successful documents.
 
-Studio and folder conversion use this direct pipeline. Studio records the number of verification warnings and still generates a document when source coverage issues are found. Review the result against the original.
+Template 2 shares the file readers, OCR, queue and Writer export. Its LangGraph branch maps source-located evidence, preserves additional sections, omits empty sections, removes personal links and phone numbers and formats complete ranges as `Mar 2025 to Mar 2026`. An unresolved identity, ambiguous period or coverage issue holds that file for review. The folder CLI writes the successful Word/PDF pairs to one batch folder. [Architecture](docs/template_architecture.md)
+
+## Adding a template
+
+For a new layout that uses an existing data contract, register a `ResumeTemplate` in `src/resume_automation/template_registry.py`. Supply the Word master, filename function, renderer and a `StudioLayout` with its unique public ID, title, short layout description, thumbnail asset, minimum file count and optional preview PDF. Place the master in `resources/` and the anonymous preview artwork in `studio/static/`. Choose a minimum of 1–5 files. All layouts share the five-file maximum.
+
+Reuse the Template 1 schema and rendering functions for a compatible table master. For a layout based on Template 2’s mapped resume, register the evidence mapper and a renderer that accepts that contract. A genuinely new extraction contract needs its own mapper and verification rules. Registry metadata drives the browser cards, API selection, CLI choices and worker routing. The registry test exercises a third configuration through the existing API, worker and PDF exporter. [Registry](src/resume_automation/template_registry.py)
 
 ## LangGraph review workflow
 
-The single-file CLI uses **LangGraph**, a state-machine framework that coordinates steps and stores their state. Its graph follows this route:
+The single-file CLI uses **LangGraph**, a state-machine framework that coordinates steps and stores their state. Template 1 enters at `extract` and Template 2 at `map_template2`. Both then enter verification. Template 1 follows this route:
 
 ```text
 START → extract → verify ── passes ──→ generate → END
@@ -100,7 +111,7 @@ START → extract → verify ── passes ──→ generate → END
 - **Review** pauses the graph with a LangGraph interrupt. The CLI can show the extracted payload and issues, then resume with approval and an optional corrected JSON payload. Detected source omissions must be resolved before generation. `--approve-all` approves routine flags but does not bypass unresolved coverage omissions.
 - **Generate** fills and checks the Word template, then saves the DOCX.
 
-For this CLI path, a SQLite **checkpointer** saves graph state under the output directory. A content-derived thread ID lets the CLI find a pending review and resume it later. This review workflow is separate from the browser Studio queue and the direct folder-conversion path.
+For this CLI path, a SQLite **checkpointer** saves graph state under the output directory. A content-derived thread ID lets the CLI find a pending review and resume it later. For a Template 2 correction, provide a JSON object that maps the reported source location to verified replacement text, then resume the same thread. Browser batches report the issue on the affected file.
 
 ## Command-line usage
 
@@ -118,6 +129,7 @@ To use the review CLI directly, select the project Python executable:
 ```powershell
 $python = Join-Path $env:LOCALAPPDATA 'Coforge\ResumeStudio\venv\Scripts\python.exe'
 & $python -m resume_automation --inputs "C:\Resumes\candidate.pdf"
+& $python -m resume_automation --template-id template2 --inputs "C:\Resumes\five-files" --output "C:\Resumes\converted"
 ```
 
 If the command prints `Review <thread_id>`, inspect the pending review:
@@ -165,7 +177,7 @@ Studio also supports separate `web` and `worker` modes through `python -m resume
 
 On Windows, the default application data directory is `%LOCALAPPDATA%\Coforge\ResumeStudio`. The virtual environment is stored in `venv`. Studio uses `output\studio` for its SQLite database and temporary worker files. The CLI uses its output directory for generated files and LangGraph checkpoints.
 
-Resume text is sent to the configured AI gateway for extraction. Local batch records contain resume data and generated documents until they expire. Session cookies control access to a browser's batch results. The `.env` file, local output, Python bytecode, and tool caches are excluded from Git by `.gitignore`.
+Template 1 sends resume text to the configured AI gateway. Template 2 maps and renders locally. Local batch records contain resume data and generated documents until they expire. Session cookies control access to a browser's batch results. The `.env` file, local output, Python bytecode, and tool caches are excluded from Git by `.gitignore`.
 
 ## Testing and troubleshooting
 
@@ -179,12 +191,14 @@ $env:PYTHONDONTWRITEBYTECODE = '1'
 & $python -m tests.browser_flow
 ```
 
+The browser test creates fictional inputs in a temporary directory, including a two-column PDF, an image, a scanned PDF and Word files. It uses Chromium, the real HTTP server, worker, OCR and Writer with a local structured-response gateway for repeatable Template 1 results. Use `python -m tests.browser_flow --live` to exercise the configured gateway. Both modes select and verify both layouts, refresh active batches, and check individual Word and PDF files and ZIP contents.
+
 The equivalent VS Code tasks are **Resume: unit tests** and **Resume: browser tests**.
 
 - If startup reports a missing environment, run the setup command in [Get started on Windows](#get-started-on-windows).
 - If the gateway is unavailable or returns incomplete output, check the key, endpoint, model, network access, and token budget.
 - If a scan has missing or incorrect text, use a clearer scan or a searchable PDF and compare the result with the original.
-- If preview conversion fails, check the LibreOffice installation or set `SOFFICE_BIN`. A successfully generated DOCX can still be downloaded.
+- If preview conversion fails, check the LibreOffice installation or set `SOFFICE_BIN`. Template 1 can deliver a DOCX alone. Template 2 needs a successful PDF export to publish the pair.
 - If a single-file CLI run stops for review, use `--show` and resolve any coverage issues before resuming.
 
 ## Project structure
@@ -195,8 +209,10 @@ The equivalent VS Code tasks are **Resume: unit tests** and **Resume: browser te
 | `src/resume_automation/schema.py` | Pydantic data contracts |
 | `src/resume_automation/coverage.py`, `overviews.py`, `validation.py` | Source matching, recovery, and review flags |
 | `src/resume_automation/pipeline.py` | LangGraph state, routing, interrupts, and generation |
+| `src/resume_automation/template_registry.py` | Layout registration and browser catalog |
+| `src/resume_automation/template2/` | Evidence mapping, review and flowing Word layout |
 | `src/resume_automation/template_engine.py`, `presentation.py` | Word rendering and display formatting |
-| `src/resume_automation/resources/` | Bundled Word template |
+| `src/resume_automation/resources/` | Bundled Word masters |
 | `src/resume_automation/studio/` | Web server, upload validation, queue, workers, readers, and preview |
 | `src/resume_automation/studio/static/` | Browser interface and preview assets |
 | `tests/` | Unit tests, browser flow, demo, and mock gateway |
