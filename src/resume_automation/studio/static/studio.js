@@ -222,7 +222,7 @@ document.querySelectorAll(".close").forEach((button) => {
 function resultRow(file) {
   if (file.error) return fileRow(file.name, "Failed — " + file.error);
 
-  let detail = file.review ? "Review source details in the preview" : selected.title;
+  let detail = file.review ? "Review source details in the preview" : file.name;
   if (!file.preview) detail = "Preview unavailable. Review the downloaded Word document.";
   const item = fileRow(file.filename, detail);
 

@@ -765,8 +765,8 @@ dialog::backdrop {
   }
   .summary dl {
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
-    gap: 6px;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 12px;
   }
   .summary dl > div {
     display: block;
