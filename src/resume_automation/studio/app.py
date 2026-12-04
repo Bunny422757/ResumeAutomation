@@ -11,7 +11,7 @@ import pypdfium2 as pdfium
 from flask import Flask, jsonify, request, send_file
 from werkzeug.exceptions import HTTPException
 
-from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
+from ..template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE_REGISTRY, canonical_id, get_template
 from .config import FORMATS, MAX_BATCH_SIZE, Settings
 from .store import Store
 from .uploads import BatchError, batch_member_name, read_batch_upload, require_batch_size
@@ -100,8 +100,14 @@ def create_app(settings=None):
             batchSize=MAX_BATCH_SIZE,
             minBatchSize=1,
             maxBatchSize=MAX_BATCH_SIZE,
-            templates=[dict(id="template1", minBatchSize=1, maxBatchSize=MAX_BATCH_SIZE),
-                       dict(id="template2", minBatchSize=MAX_BATCH_SIZE, maxBatchSize=MAX_BATCH_SIZE)],
+            defaultTemplateId=get_template(DEFAULT_TEMPLATE_ID).studio.public_id,
+            templates=[
+                dict(id=card.public_id, title=card.title, description=card.description,
+                     thumbnail="/assets/" + card.thumbnail,
+                     previewPdf="/assets/" + card.preview_pdf if card.preview_pdf else None,
+                     minBatchSize=card.min_files, maxBatchSize=MAX_BATCH_SIZE)
+                for layout in TEMPLATE_REGISTRY.values() if (card := layout.studio)
+            ],
             fileMB=settings.file_mb,
             extensions=sorted(FORMATS),
             retentionHours=settings.retention_hours,
@@ -134,7 +140,7 @@ def create_app(settings=None):
         try:
             get_template(template_id)
         except ValueError as exc:
-            raise BatchError("Unknown template_id. Choose template1 or template2.") from exc
+            raise BatchError("Unknown template_id. Choose a template listed by the session endpoint.") from exc
         require_batch_size(files, template_id)
         uploads = [read_batch_upload(f, settings.file_mb) for f in files]
         batch = store.submit(client, str(key), uploads, template_id)

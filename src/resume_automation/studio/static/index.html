@@ -54,10 +54,10 @@
           <div class="hero-copy">
             <h1>Resume converter<span>.</span></h1>
             <p>
-              Turn candidate resumes into editable Word documents in the
-              Coforge template.
+              Turn candidate resumes into editable Word documents in your
+              chosen Coforge layout.
             </p>
-            <button class="sample" id="example">
+            <button class="sample" id="example" disabled>
               <svg><use href="#i-eye" /></svg> Preview the template
               <span aria-hidden="true">↗</span>
             </button>
@@ -66,7 +66,7 @@
             <div class="contours"></div>
             <div class="back-paper"></div>
             <div class="middle-paper"></div>
-            <img class="front-paper" src="/assets/template-page.webp" alt="" />
+            <img id="hero-page" class="front-paper" src="/assets/template-page.webp" alt="" />
           </div>
         </div>
       </section>
@@ -95,7 +95,12 @@
                 id="selection"
                 aria-label="Selected resumes"
               ></ol>
-              <button id="convert" class="primary convert" hidden>
+              <fieldset class="layouts" id="layouts" hidden>
+                <legend>Choose a template</legend>
+                <div class="layout-options" id="layout-options"></div>
+                <p class="layout-hint" id="layout-hint" role="status"></p>
+              </fieldset>
+              <button id="convert" aria-describedby="layout-hint" class="primary convert" hidden>
                 Convert batch <svg><use href="#i-arrow" /></svg>
               </button>
             </div>
@@ -104,6 +109,7 @@
                 <div class="loading-bar-indicator"></div>
               </div>
               <p id="progress-label" role="status"></p>
+              <ol class="files" id="slot-progress" aria-label="Progress by file"></ol>
             </div>
             <div id="results" hidden>
               <ol
@@ -119,7 +125,7 @@
               </div>
               <p class="review-note" id="review-note" hidden>
                 Please review each generated resume against the original before sharing it.
-                AI can miss details or add information that wasn’t in the source. Check names, dates, and project descriptions in particular.
+                Check names, dates and project descriptions in particular.
               </p>
             </div>
             <button id="restart" class="outline restart" hidden>
@@ -143,6 +149,7 @@
                 <dt>File size limit</dt>
                 <dd id="limit">—</dd>
               </div>
+              <div><dt>Template</dt><dd id="applied-template">—</dd></div>
               <div>
                 <dt>Output format</dt>
                 <dd>Word (.docx)</dd>
@@ -175,10 +182,9 @@
           </p>
         </li>
         <li>
-          <strong>Convert the batch</strong>
+          <strong>Choose a template and convert</strong>
           <p>
-            Text is extracted using the Coforge AI Studio gateway. Keep this
-            browser session to return to your results.
+            Select a layout for the whole batch. The file count beside the selector shows how many resumes it accepts. You can refresh this browser tab to check progress.
           </p>
         </li>
         <li>

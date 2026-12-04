@@ -16,8 +16,19 @@ DEFAULT_TEMPLATE_ID = "template_1"
 TEMPLATE2_ID = "template_2"
 
 
+@dataclass(frozen=True)
+class StudioLayout:
+    public_id: str
+    title: str
+    description: str
+    thumbnail: str
+    min_files: int = 1
+    preview_pdf: str | None = None
+
+
 def canonical_id(value):
-    return {"template1": DEFAULT_TEMPLATE_ID, "template2": TEMPLATE2_ID}.get(value, value)
+    return next((key for key, t in TEMPLATE_REGISTRY.items()
+                 if t.studio and t.studio.public_id == value), value)
 
 
 Resume = TypeVar("Resume")
@@ -35,6 +46,7 @@ class ResumeTemplate(Generic[Resume]):
     filename: Callable[[Resume], str]
     renderer: DocumentRenderer[Resume]
     evidence_mapper: Callable[[list[Evidence]], Resume] | None = None
+    studio: StudioLayout | None = None
 
     def write(self, data, folder, *, master=None, additional_details=()):
         destination = Path(folder) / self.filename(data)
@@ -43,9 +55,15 @@ class ResumeTemplate(Generic[Resume]):
 
 
 TEMPLATE_REGISTRY = {
-    DEFAULT_TEMPLATE_ID: ResumeTemplate(MASTER_TEMPLATE, resume_filename, populate_coforge_document),
+    DEFAULT_TEMPLATE_ID: ResumeTemplate(
+        MASTER_TEMPLATE, resume_filename, populate_coforge_document,
+        studio=StudioLayout("template1", "Template 1", "Profile and project tables", "template-page.webp",
+                           preview_pdf="template-preview.pdf"),
+    ),
     TEMPLATE2_ID: ResumeTemplate(Path(__file__).with_name("resources") / "template2.docx",
-                                 template2_filename, write_document, map_resume),
+                                 template2_filename, write_document, map_resume,
+                                 StudioLayout("template2", "Template 2", "Section headings and bullet lists",
+                                              "template2-page.webp", min_files=5)),
 }
 
 

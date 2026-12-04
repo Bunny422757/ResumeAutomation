@@ -16,7 +16,7 @@ from .schema import CoforgeResumeSchema
 from .studio.config import FORMATS
 from .studio.directory import convert_directory
 from .studio.uploads import BatchError
-from .template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
+from .template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE_REGISTRY, canonical_id, get_template
 
 
 def discover(folder):
@@ -85,7 +85,7 @@ def _process_thread(graph, path, approve_all, digest, template_id):
     elif snapshot.next:
         result = graph.invoke(None, config)
     elif (snapshot.values and Path(snapshot.values["output_docx_path"]).is_file()
-          and (template_id != TEMPLATE2_ID or Path(snapshot.values["output_pdf_path"]).is_file())):
+          and (not get_template(template_id).evidence_mapper or Path(snapshot.values["output_pdf_path"]).is_file())):
         return f"Generated {snapshot.values['output_docx_path']}"
     elif snapshot.values:
         # Re-render a removed output from the approved checkpoint.
@@ -107,8 +107,8 @@ def main():
     parser.add_argument("--inputs", type=Path, default=INPUT_DIR,
                         help="Resume file or directory (default: local_data/incoming)")
     parser.add_argument("--template", type=Path, default=MASTER_TEMPLATE)
-    parser.add_argument("--template-id", type=canonical_id, choices=(DEFAULT_TEMPLATE_ID, TEMPLATE2_ID),
-                        default=DEFAULT_TEMPLATE_ID, help="Layout: template1 (default) or template2")
+    parser.add_argument("--template-id", type=canonical_id, choices=tuple(TEMPLATE_REGISTRY),
+                        default=DEFAULT_TEMPLATE_ID, help="Registered layout (default: template1)")
     parser.add_argument("--output", type=Path, default=OUTPUT_DIR)
     parser.add_argument("--workers", type=int, default=3)
     mode = parser.add_mutually_exclusive_group()

@@ -12,8 +12,6 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 from pydantic import BaseModel, Field
 
-from ..studio.sources import load_source
-
 
 class Evidence(BaseModel):
     ref: str
@@ -184,6 +182,8 @@ def page_order(records):
 
 
 def read_evidence(suffix, content):
+    from ..studio.sources import load_source
+
     pages = []
     word = []
 

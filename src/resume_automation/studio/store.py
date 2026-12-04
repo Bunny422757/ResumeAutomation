@@ -12,7 +12,7 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, request_key TEXT NOT NULL, fingerprint TEXT NOT NULL,
     state TEXT NOT NULL, created REAL NOT NULL, expires REAL, lease TEXT, lease_until REAL,
-    attempts INTEGER NOT NULL DEFAULT 0, error TEXT, template_id TEXT NOT NULL DEFAULT 'template_1',
+    attempts INTEGER NOT NULL DEFAULT 0, active_slot INTEGER, error TEXT, template_id TEXT NOT NULL DEFAULT 'template_1',
     UNIQUE(owner, request_key)
 );
 CREATE TABLE IF NOT EXISTS files (
@@ -53,7 +53,10 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             if "error" not in {r["name"] for r in db.execute("PRAGMA table_info(files)")}:
                 db.execute("ALTER TABLE files ADD COLUMN error TEXT")
-            if "template_id" not in {r["name"] for r in db.execute("PRAGMA table_info(batches)")}:
+            batch_columns = {r["name"] for r in db.execute("PRAGMA table_info(batches)")}
+            if "active_slot" not in batch_columns:
+                db.execute("ALTER TABLE batches ADD COLUMN active_slot INTEGER")
+            if "template_id" not in batch_columns:
                 db.execute("ALTER TABLE batches ADD COLUMN template_id TEXT NOT NULL DEFAULT 'template_1'")
 
     def submit(self, owner, key, uploads, template_id=DEFAULT_TEMPLATE_ID):
@@ -129,7 +132,7 @@ class Store:
                 return None
             lease = uuid4().hex
             db.execute(
-                """UPDATE batches SET state='processing',lease=?,lease_until=?,attempts=attempts+1,expires=NULL
+                """UPDATE batches SET state='processing',active_slot=NULL,lease=?,lease_until=?,attempts=attempts+1,expires=NULL
                           WHERE id=?""",
                 (lease, now + self.settings.timeout + 15, batch),
             )
@@ -151,11 +154,11 @@ class Store:
                    WHERE batch=? AND slot=?""", (batch, slot)
             ).fetchone()
 
-    def renew(self, batch, lease):
+    def renew(self, batch, lease, slot):
         with self.connection(write=True) as db:
             return db.execute(
-                "UPDATE batches SET lease_until=? WHERE id=? AND lease=?",
-                (time.time() + self.settings.timeout + 15, batch, lease),
+                "UPDATE batches SET lease_until=?,active_slot=? WHERE id=? AND lease=?",
+                (time.time() + self.settings.timeout + 15, slot, batch, lease),
             ).rowcount == 1
 
     def save(self, batch, lease, slot, filename, document, preview, warnings):
@@ -186,8 +189,9 @@ class Store:
 
     def status(self, batch, owner):
         with self.connection() as db:
+            db.execute("BEGIN")
             row = db.execute(
-                """SELECT state,error,template_id FROM batches WHERE id=? AND owner=?
+                """SELECT state,error,template_id,active_slot FROM batches WHERE id=? AND owner=?
                                 AND (expires IS NULL OR expires>?)""",
                 (batch, owner, time.time()),
             ).fetchone()
@@ -201,7 +205,16 @@ class Store:
         failed = sum(f["error"] is not None for f in files)
         result = dict(id=batch, **dict(row), total=len(files), completed=sum(f["done"] for f in files),
                       failed=len(files) if row["state"] == "failed" else failed)
-        result["template_id"] = row["template_id"].replace("_", "")
+        card = get_template(row["template_id"]).studio
+        result["template_id"] = card.public_id if card else row["template_id"]
+        active_slot = result.pop("active_slot")
+        if row["state"] in ("queued", "processing"):
+            result["progress"] = [
+                dict(slot=f["slot"], name=f["name"], error=f["error"], status=(
+                    "failed" if f["error"] else "complete" if f["done"] else
+                    "processing" if f["slot"] == active_slot else "queued"
+                )) for f in files
+            ]
         if row["state"] in ("complete", "partial", "failed"):
             result["files"] = [
                 dict(slot=f["slot"], name=f["name"], filename=f["output_name"], review=bool(f["warnings"]),

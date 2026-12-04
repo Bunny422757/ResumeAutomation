@@ -13,7 +13,7 @@ from .extraction import extract_source, load_source_with_docling
 from .paths import OUTPUT_DIR
 from .schema import CoforgeResumeSchema
 from .template2.flow import mapping_node, publish_pair, review_correction
-from .template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
+from .template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .validation import verify
 
 
@@ -50,7 +50,7 @@ def build_graph(checkpointer=None, template_path=None,
                               "payload": state["extracted_data"], **evidence})
         if not isinstance(decision, dict) or decision.get("approved") is not True:
             raise ValueError("Explicit review approval required.")
-        if canonical_id(state.get("template_id")) == TEMPLATE2_ID:
+        if get_template(state.get("template_id", DEFAULT_TEMPLATE_ID)).evidence_mapper:
             return review_correction(state, decision)
         reviewed = CoforgeResumeSchema.model_validate(decision.get("corrected_payload", state["extracted_data"]))
         coverage = state.get("coverage_issues", [])
@@ -63,12 +63,14 @@ def build_graph(checkpointer=None, template_path=None,
     def generate(state, config):
         if state.get("coverage_issues"):
             raise ValueError("Resolve the reported source omissions before generating the document.")
-        template = get_template(state.get("template_id", DEFAULT_TEMPLATE_ID))
+        selected_id = canonical_id(state.get("template_id", DEFAULT_TEMPLATE_ID))
+        template = get_template(selected_id)
         key = sha256(config["configurable"]["thread_id"].encode()).hexdigest()[:16]
-        if canonical_id(state.get("template_id")) == TEMPLATE2_ID:
+        if template.evidence_mapper:
             return publish_pair(template, state["extracted_data"], Path(output_dir).resolve() / key)
         data = CoforgeResumeSchema.model_validate(state["extracted_data"])
-        dest = template.write(data, Path(output_dir).resolve() / key, master=template_path)
+        master = template_path if selected_id == DEFAULT_TEMPLATE_ID else None
+        dest = template.write(data, Path(output_dir).resolve() / key, master=master)
         return {"output_docx_path": str(dest)}
 
     graph = StateGraph(OrchestrationState)
@@ -76,8 +78,11 @@ def build_graph(checkpointer=None, template_path=None,
                        ("review", review), ("generate", generate)]:
         graph.add_node(name, node)
     graph.add_node("map_template2", mapping_node)
-    graph.add_conditional_edges(START, lambda s: "map_template2" if canonical_id(s.get("template_id")) == TEMPLATE2_ID
-                                else "extract", ["map_template2", "extract"])
+    def first_node(state):
+        selected = get_template(state.get("template_id", DEFAULT_TEMPLATE_ID))
+        return "map_template2" if selected.evidence_mapper else "extract"
+
+    graph.add_conditional_edges(START, first_node, ["map_template2", "extract"])
     graph.add_edge("map_template2", "verify")
     graph.add_edge("extract", "verify")
     graph.add_conditional_edges("verify", lambda s: "generate" if s["validation_passed"] else "review",

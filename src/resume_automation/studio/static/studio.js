@@ -4,6 +4,7 @@ const byId = (id) => document.getElementById(id);
 const sessionKey = "coforge.activeBatch";
 const files = [];
 let config,
+  selected,
   submissionKey,
   activeBatch,
   timer,
@@ -69,8 +70,57 @@ function fileRow(name, detail) {
   return li;
 }
 
+function showLayout(id) {
+  selected = config.templates.find((layout) => layout.id === id);
+  byId("hero-page").src = selected.thumbnail;
+  byId("applied-template").textContent = selected.title;
+  byId("example").disabled = false;
+  for (const radio of byId("layouts").querySelectorAll("input")) {
+    radio.checked = radio.value === id;
+  }
+}
+
+function buildSelector() {
+  for (const layout of config.templates) {
+    const label = document.createElement("label");
+    label.className = "layout-option";
+    const thumb = document.createElement("span");
+    thumb.className = "layout-thumb";
+    const image = document.createElement("img");
+    image.src = layout.thumbnail;
+    image.alt = "";
+    thumb.append(image);
+    const copy = document.createElement("span");
+    const title = document.createElement("strong");
+    title.textContent = layout.title;
+    const description = document.createElement("small");
+    description.textContent = layout.description;
+    copy.append(title, description);
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "layout";
+    radio.value = layout.id;
+    radio.onchange = () => {
+      submissionKey = null;
+      notice();
+      showLayout(layout.id);
+      renderSelection();
+    };
+    label.append(radio, thumb, copy);
+    byId("layout-options").append(label);
+  }
+  byId("layouts").hidden = false;
+}
+
 function renderSelection() {
-  count(files.length, "Files selected", config.maxBatchSize);
+  byId("layouts").disabled = sending;
+  const missing = selected.minBatchSize - files.length;
+  const rule = selected.minBatchSize === selected.maxBatchSize
+    ? "Exactly " + selected.minBatchSize
+    : selected.minBatchSize + "–" + selected.maxBatchSize;
+  byId("layout-hint").textContent = rule + " resumes per batch." +
+    (missing > 0 && files.length ? " Add " + missing + " more to convert." : "");
+  count(files.length, "Files selected", selected.maxBatchSize);
   byId("selection").replaceChildren(
     ...files.map((file, index) => {
       const li = fileRow(
@@ -94,10 +144,10 @@ function renderSelection() {
     }),
   );
   byId("drop").classList.toggle("compact", files.length > 0);
-  byId("drop").hidden = files.length === config.maxBatchSize;
-  byId("choose").disabled = sending || !config;
+  byId("drop").hidden = files.length >= selected.maxBatchSize;
+  byId("choose").disabled = sending;
   byId("convert").hidden = !files.length;
-  byId("convert").disabled = sending || !files.length;
+  byId("convert").disabled = sending || missing > 0 || files.length > selected.maxBatchSize;
   byId("convert").firstChild.textContent = sending
     ? "Submitting… "
     : "Convert batch ";
@@ -107,7 +157,7 @@ function addFiles(list) {
   if (!config || sending || activeBatch) return;
   const added = Array.from(list);
   if (!added.length) return;
-  if (added.length + files.length > config.maxBatchSize)
+  if (added.length + files.length > selected.maxBatchSize)
     return notice(
       "A batch holds up to five resumes. Remove a file or select fewer files.",
     );
@@ -165,15 +215,14 @@ async function api(url, options = {}) {
 
 byId("help").onclick = () => byId("guide").showModal();
 byId("example").onclick = () =>
-  openPreview("Coforge template preview", "/assets/template-preview.pdf");
+  openPreview(selected.title + " preview", selected.previewPdf, selected.thumbnail);
 document.querySelectorAll(".close").forEach((button) => {
   button.onclick = () => button.closest("dialog").close();
 });
-function resultRow(file, base) {
+function resultRow(file) {
   if (file.error) return fileRow(file.name, "Failed — " + file.error);
 
-  const url = `${base}/files/${file.slot}`;
-  let detail = file.review ? "Review source details in the preview" : "Coforge template";
+  let detail = file.review ? "Review source details in the preview" : selected.title;
   if (!file.preview) detail = "Preview unavailable. Review the downloaded Word document.";
   const item = fileRow(file.filename, detail);
 
@@ -183,13 +232,13 @@ function resultRow(file, base) {
     view.setAttribute("aria-label", "Preview " + file.name);
     view.title = "Preview resume";
     view.append(icon("eye"));
-    view.onclick = () => openPreview(file.name, url + "/preview");
+    view.onclick = () => openPreview(file.name, file.preview_url);
     item.append(view);
   }
 
   const download = document.createElement("a");
   download.className = "file-action";
-  download.href = url + "/download";
+  download.href = file.download_url;
   download.download = file.filename;
   download.setAttribute("aria-label", "Download " + file.name);
   download.title = "Download Word document";
@@ -207,12 +256,11 @@ function showResults(data) {
   showStage(
     2,
     titles[data.state],
-    data.failed ? data.completed + " of " + data.total + " converted. See the details for each file."
-                : "Download your Word documents individually or together.",
+    selected.title + " · " + data.completed + " of " + data.total + " resumes converted.",
   );
   count(data.completed, "Resumes converted", data.total);
   const base = "/api/batches/" + data.id;
-  byId("outputs").replaceChildren(...data.files.map((file) => resultRow(file, base)));
+  byId("outputs").replaceChildren(...data.files.map(resultRow));
   byId("archive").hidden = !data.completed;
   byId("review-note").hidden = !data.completed;
   if (data.completed) byId("archive").href = base + "/archive";
@@ -233,6 +281,7 @@ async function poll() {
     const data = await api("/api/batches/" + id);
     if (id !== activeBatch) return;
     notice();
+    if (selected.id !== data.template_id) showLayout(data.template_id);
     if (["complete", "partial", "failed"].includes(data.state)) return showResults(data);
     showStage(
       1,
@@ -244,6 +293,12 @@ async function poll() {
       data.state === "queued"
         ? "Waiting for a conversion worker…"
         : (data.completed + data.failed) + " of " + data.total + " processed. " + data.failed + " failed.";
+    const labels = { queued: "Queued", processing: "Converting…", complete: "Converted", failed: "Failed" };
+    byId("slot-progress").replaceChildren(...data.progress.map((slot) => {
+      const li = fileRow(slot.name, slot.error ? "Failed — " + slot.error : labels[slot.status]);
+      li.dataset.status = slot.status;
+      return li;
+    }));
     timer = setTimeout(poll, 1200);
   } catch (error) {
     if (id !== activeBatch) return;
@@ -255,12 +310,13 @@ async function poll() {
 }
 
 byId("convert").onclick = async () => {
-  if (sending || !files.length || files.length > config.maxBatchSize) return;
+  if (sending || !selected || files.length < selected.minBatchSize || files.length > selected.maxBatchSize) return;
   sending = true;
   submissionKey ??= crypto.randomUUID();
   renderSelection();
   notice();
   const body = new FormData();
+  body.append("template_id", selected.id);
   files.forEach((file) => body.append("files", file));
   try {
     const data = await api("/api/batches", {
@@ -283,6 +339,11 @@ byId("convert").onclick = async () => {
 function resetBatch() {
   clearTimeout(timer);
   remember(null);
+  showLayout(config.defaultTemplateId);
+  byId("slot-progress").replaceChildren();
+  byId("progress-label").textContent = "";
+  byId("outputs").replaceChildren();
+  byId("archive").removeAttribute("href");
   files.length = 0;
   submissionKey = null;
   showStage(0, "Upload resumes", "Select one to five files to start your batch.");
@@ -297,7 +358,8 @@ document.querySelectorAll(".restart").forEach((button) => {
 async function init() {
   try {
     config = await api("/api/session");
-    config.maxBatchSize ??= config.batchSize;
+    buildSelector();
+    showLayout(config.defaultTemplateId);
     byId("limit").textContent = config.fileMB + " MB each";
     byId("retention").textContent = config.retentionHours + " hours";
     byId("picker").accept = config.extensions.join(",");

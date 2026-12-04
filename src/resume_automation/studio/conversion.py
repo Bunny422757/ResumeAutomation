@@ -8,7 +8,7 @@ import pypdfium2 as pdfium
 from ..coverage import source_coverage
 from ..extraction import extract_source
 from ..schema import CoforgeResumeSchema
-from ..template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
+from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from ..validation import verify
 from .office import writer_export
 from .sources import load_source
@@ -32,7 +32,7 @@ def render_preview(document, folder):
 
 def render_document(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID):
     layout = get_template(template_id)
-    if canonical_id(template_id) == TEMPLATE2_ID:
+    if layout.evidence_mapper:
         from ..pipeline import build_graph
 
         folder = Path(folder)
@@ -41,7 +41,7 @@ def render_document(suffix, content, folder, template=None, *, template_id=DEFAU
             source_file = Path(tmp) / ("source" + suffix)
             source_file.write_bytes(content)
             result = build_graph(output_dir=tmp).invoke(
-                {"file_path": str(source_file), "template_id": TEMPLATE2_ID},
+                {"file_path": str(source_file), "template_id": canonical_id(template_id)},
                 {"configurable": {"thread_id": "slot"}},
             )
             if result.get("__interrupt__"):
@@ -62,13 +62,15 @@ def render_document(suffix, content, folder, template=None, *, template_id=DEFAU
     warnings = verify(data, source, coverage)
     if not data.full_name.strip():
         data.full_name = "Candidate Profile"
-    document = layout.write(data, folder, master=template, additional_details=additional_details)
+    document = layout.write(data, folder, master=template if canonical_id(template_id) == DEFAULT_TEMPLATE_ID else None,
+                            additional_details=additional_details)
     return document, len(warnings)
 
 
 def convert(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID):
+    layout = get_template(template_id)
     document, warnings = render_document(suffix, content, folder, template, template_id=template_id)
-    if canonical_id(template_id) == TEMPLATE2_ID:
+    if layout.evidence_mapper:
         return Result(document, document.with_suffix(".pdf"), warnings)
     try:
         preview = render_preview(document, folder)

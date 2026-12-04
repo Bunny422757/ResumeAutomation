@@ -14,7 +14,7 @@ import requests
 from pydantic import ValidationError
 
 from ..extraction import GatewayOutputError, validation_paths
-from ..template_registry import TEMPLATE2_ID
+from ..template_registry import get_template
 from .config import Settings
 from .conversion import convert
 from .store import Store
@@ -98,7 +98,7 @@ def run_slot(store, batch, lease, slot, folder):
         document = documents[0]
         pdf = document.with_suffix(".pdf")
         preview = None
-        if store.source(batch, slot)["template_id"] == TEMPLATE2_ID:
+        if get_template(store.source(batch, slot)["template_id"]).evidence_mapper:
             if not pdf.is_file():
                 store.fail_slot(batch, lease, slot, message)
                 return
@@ -119,7 +119,7 @@ def run_once(store):
     log.info("Processing batch=%s", batch)
     try:
         for slot in store.pending(batch):
-            if not store.renew(batch, lease):
+            if not store.renew(batch, lease, slot):
                 break
             run_slot(store, batch, lease, slot, folder)
             shutil.rmtree(folder / str(slot), ignore_errors=True)

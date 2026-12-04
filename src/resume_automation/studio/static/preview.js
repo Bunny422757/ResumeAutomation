@@ -1,6 +1,6 @@
 const byId = (id) => document.getElementById(id);
 
-let previewUrl,
+let previewUrl, thumbnailUrl,
   currentPage,
   requestNumber = 0,
   objectUrl;
@@ -19,8 +19,8 @@ async function loadPage(number) {
   clearPage();
   try {
     let total = 1,
-      imageUrl = "/assets/template-page.webp";
-    if (previewUrl.startsWith("/api/")) {
+      imageUrl = thumbnailUrl;
+    if (!thumbnailUrl) {
       const response = await fetch(
         previewUrl.replace(/\/preview$/, "/pages/" + number),
       );
@@ -44,10 +44,13 @@ async function loadPage(number) {
   }
 }
 
-export function openPreview(title, url) {
+export function openPreview(title, url, thumbnail = null) {
   byId("preview-title").textContent = title;
   previewUrl = url;
-  byId("open-preview").href = url;
+  thumbnailUrl = thumbnail;
+  byId("open-preview").hidden = !url;
+  if (url) byId("open-preview").href = url;
+  else byId("open-preview").removeAttribute("href");
   byId("viewer").showModal();
   loadPage(1);
 }

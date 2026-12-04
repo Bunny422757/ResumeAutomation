@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from ..template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
+from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .config import Settings
 from .conversion import render_document
 from .uploads import BatchError, batch_member_name, read_upload, require_batch_size
@@ -60,7 +60,7 @@ def convert_directory(files, output, template, workers, template_id=DEFAULT_TEMP
                 target = documents / batch_member_name(slot, document.name, used)
                 target.parent.mkdir(exist_ok=True)
                 document.rename(target)
-                if template_id == TEMPLATE2_ID:
+                if get_template(template_id).evidence_mapper:
                     document.with_suffix(".pdf").rename(target.with_suffix(".pdf"))
         if not any(documents.iterdir()):
             raise BatchError("No resumes were converted.")

@@ -10,6 +10,7 @@ from zipfile import BadZipFile, ZipFile
 
 from PIL import Image, UnidentifiedImageError
 
+from ..template_registry import DEFAULT_TEMPLATE_ID, get_template
 from .config import FORMATS, MAX_BATCH_SIZE, MIB, TEXT_FORMATS
 
 
@@ -132,8 +133,10 @@ def read_batch_upload(file, file_mb):
 
 
 def require_batch_size(items, template_id=None):
-    if template_id in ("template2", "template_2") and len(items) != MAX_BATCH_SIZE:
-        raise BatchError(f"Select exactly {MAX_BATCH_SIZE} resumes for a Template 2 batch.")
+    card = get_template(template_id or DEFAULT_TEMPLATE_ID).studio
+    if card and card.min_files > 1 and len(items) < card.min_files:
+        rule = "exactly" if card.min_files == MAX_BATCH_SIZE else "at least"
+        raise BatchError(f"Select {rule} {card.min_files} resumes for a {card.title} batch.")
     if not 1 <= len(items) <= MAX_BATCH_SIZE:
         raise BatchError("Select one to five resumes for each batch.")
 

@@ -586,6 +586,81 @@ dialog::backdrop {
     translate: 0 0;
   }
 }
+
+.layouts {
+  margin: 24px 0 0;
+  padding: 18px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.layouts legend {
+  padding-right: 12px;
+  font-weight: 700;
+  font-size: 17px;
+}
+.layout-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: 12px;
+}
+.layout-option {
+  position: relative;
+  display: grid;
+  grid-template-columns: 58px 1fr;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 28px 12px 12px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.layout-option:has(input:checked) {
+  border-color: var(--navy);
+  box-shadow: inset 0 0 0 1px var(--navy);
+  background: #f4f8fb;
+}
+.layout-option:has(input:focus-visible) {
+  outline: 3px solid #168ac7;
+  outline-offset: 3px;
+}
+.layout-option input {
+  position: absolute;
+  right: 9px;
+  top: 11px;
+  margin: 0;
+  accent-color: var(--navy);
+}
+.layout-thumb {
+  display: block;
+  height: 75px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: white;
+  box-shadow: 0 2px 5px #08234014;
+}
+.layout-thumb img {
+  display: block;
+  width: 100%;
+}
+.layout-option strong, .layout-option small {
+  display: block;
+}
+.layout-option small, .layout-hint {
+  color: var(--muted);
+  font-size: 13px;
+}
+.layout-hint {
+  margin: 10px 0 0;
+}
+.files [data-status="processing"] small {
+  color: var(--navy);
+  font-weight: 700;
+}
+.files [data-status="failed"] small {
+  color: #9c3422;
+}
 @media (max-width: 800px) {
   .wrap {
     width: calc(100% - 44px);

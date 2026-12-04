@@ -30,7 +30,7 @@ from resume_automation.template2.mapping import (
     mask,
 )
 from resume_automation.template2.source import read_evidence
-from resume_automation.template_registry import get_template
+from resume_automation.template_registry import TEMPLATE_REGISTRY, get_template
 
 
 def mapped(text):
@@ -198,6 +198,40 @@ class PublicationTests(unittest.TestCase):
                 self.assertTrue(all("Morgan Example" in p and "2024 Coforge" in p for p in pages))
                 self.assertEqual(sum("Key Contributions:" in p for p in pages), 1)
                 self.assertTrue(all(len(p.split()) > 20 for p in pages))
+
+    def test_registry_exposes_another_layout_and_worker_progress(self):
+        with TemporaryDirectory() as tmp:
+            settings = replace(Settings.load(), directory=Path(tmp))
+            layout = get_template("template2")
+            card = replace(layout.studio, public_id="template3", title="Template 3", min_files=2)
+            with patch.dict(TEMPLATE_REGISTRY, template_3=replace(layout, studio=card)):
+                app = create_app(settings)
+                client = app.test_client()
+                catalog = client.get("/api/session").json
+                self.assertEqual(catalog["defaultTemplateId"], "template1")
+                self.assertEqual(catalog["templates"][-1]["id"], "template3")
+                self.assertEqual(catalog["templates"][-1]["minBatchSize"], 2)
+                with client.get(catalog["templates"][-1]["thumbnail"]) as image:
+                    self.assertEqual(image.status_code, 200)
+                data = b"Example Candidate\nEducation\nBachelor of Science"
+                batch = client.post("/api/batches", data={
+                    "template_id": "template3",
+                    "files": [(BytesIO(data), "one.txt"), (BytesIO(data), "two.txt")]
+                }, headers={"Idempotency-Key": str(uuid4())}).json["id"]
+                url = "/api/batches/" + batch
+                store = app.extensions["batch_store"]
+                self.assertEqual([r["status"] for r in client.get(url).json["progress"]], ["queued", "queued"])
+                _, lease = store.claim()
+                self.assertTrue(store.renew(batch, lease, 1))
+                self.assertEqual(client.get(url).json["progress"][0]["status"], "processing")
+                store.fail_slot(batch, lease, 1, "Could not read the source")
+                store.renew(batch, lease, 2)
+                self.assertEqual([r["status"] for r in client.get(url).json["progress"]],
+                                 ["failed", "processing"])
+                process_slot(store, batch, lease, 2, Path(tmp))
+                result = client.get(url).json
+                self.assertEqual((result["state"], result["template_id"]), ("partial", "template3"))
+                self.assertTrue(result["files"][1]["preview_url"])
 
     def test_batch_selection_replay_isolation_and_links(self):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, {"STUDIO_REQUIRE_AUTH": "false"}):
