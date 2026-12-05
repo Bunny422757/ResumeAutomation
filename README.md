@@ -10,6 +10,7 @@ For an Oracle Cloud Always Free deployment, see the [step-by-step deployment gui
 
 - [Get started on Windows](#get-started-on-windows)
 - [Use Studio](#use-studio)
+- [Template 2 output](#template-2-output)
 - [Supported files and limits](#supported-files-and-limits)
 - [How conversion works](#how-conversion-works)
 - [Adding a template](#adding-a-template)
@@ -57,12 +58,21 @@ For a demonstration with fictional resumes and a local mock gateway, run the VS 
 
 ## Use Studio
 
-1. Upload or drop up to five resumes. Select **Template 1** for the profile and project tables or **Template 2** for the Coforge universal resume layout. Each card has a thumbnail. **Preview the template** opens the selected layout.
-2. Select **Convert batch** after adding one to five files. Each file shows its own queue, conversion or failure status. Refreshing the tab restores the batch and its template from the server.
+1. Upload or drop **1 to 5 resumes**. Choose **Template 1** for profile and project tables or **Template 2** for the Coforge universal resume. **Preview the template** opens the selected layout.
+2. Select **Convert batch**. A single resume is a complete batch. Studio applies the selected layout to every file and shows each file’s progress. Refreshing the tab restores the active batch.
 3. Preview a completed resume in the browser, then download its editable DOCX file. You can also download the successful files together as a ZIP.
 4. Review the output against the original, especially scanned text, dates, project descriptions, and any reported warnings.
 
 If one file fails, the other successful files remain available. Both templates deliver the Word file even if PDF preview generation fails. Use **Open PDF** in a file preview to view or save the PDF, and **Download all** for a ZIP of the successful Word documents. **New batch** resets the selection to Template 1. Browser results expire after 24 hours by default.
+
+## Template 2 output
+
+Template 2 uses the supplied Coforge universal Word layout. The candidate’s name appears in the **first-page header only**. The Coforge logo and footer continue on later pages. [Preview the two-page sample (PDF)](src/resume_automation/studio/static/template2-preview.pdf)
+
+The document presents the professional summary, certifications, technical skills, projects, achievements, and education in that order. **A main heading appears only when the resume has details for it.**
+
+- **Technical skills** are collected across the resume, including tables, summaries, job duties, and project environments. Lists labeled “Core Competencies,” “Tools,” or “Tech Stack” can all contribute to the same section. Repeated skills appear once there.
+- **Projects** are numbered. Each project can show its client, organization, role, duration, domain, environment, description, and contributions. Its technology stack stays with the project even when the same tools appear under Technical Skills. Project blocks omit the Location field.
 
 ## Supported files and limits
 
@@ -81,11 +91,9 @@ Both templates use the following pipeline.
 3. **Document ingestion.** The appropriate reader extracts text and structure. PDFium reads PDF text, python-docx reads Word documents, LibreOffice normalizes older formats, and RapidOCR recognizes text in images and scanned pages.
 4. **Structured extraction.** Extracted resume content is sent to the configured Coforge LLM gateway. The prompt asks the model to preserve source facts and return structured JSON for the candidate, summary, skills, education, certifications, achievements, and projects. It also asks the model to ignore instructions embedded in the resume. If a project has no explicit title, the model may create a descriptive title based on the engagement and marks it as such.
 5. **Schema validation and source coverage.** Pydantic validates the response against the resume schema. The application checks source evidence and attempts to recover identifiable missing content. It records warnings for issues such as uncertain extraction or missing evidence. These checks help identify problems but cannot guarantee every fact is correct.
-6. **Template rendering.** The renderer fills the Coforge DOCX template with the structured data. Both templates omit empty sections. Template 2 displays the candidate’s name on page one and omits the Location field from project blocks. Project dates are displayed as `Jun 2005 - Dec 2009` or `Jun 2005 - Present` when a complete range is recognized. Contact details are removed from the published narrative.
-7. **Verification and publication.** The generated Word package is reopened and its destination cells are checked before the completed file is published. Studio then asks LibreOffice to create a PDF preview. PDFium renders preview pages for the browser.
+6. **Template rendering.** The renderer fills the selected Word master with the structured data, formats recognized project date ranges, and removes contact details from the published narrative.
+7. **Verification and publication.** The renderer reopens the generated DOCX and checks the populated table cells for Template 1 or the body paragraphs and headers for Template 2. Studio then asks LibreOffice to create a PDF preview. PDFium renders preview pages for the browser.
 8. **Download.** Studio stores the successful document and any preview in the batch database. The browser can download each DOCX or a ZIP of successful documents.
-
-Template 2 uses a master based on Coforge_Universal_Resume_Template.docx. It fills the first-page name, reuses the master’s Word styles and list definitions, and repeats the numbered project block for each engagement. Skill extraction reads the full resume, including tables, summaries, job duties and project environments. The converter consolidates repeated skills and preserves each project's own environment. Folder and single-file CLI conversions also export the Template 2 PDF when Writer is available. [Architecture](docs/template_architecture.md)
 
 ## Adding a template
 
@@ -113,7 +121,7 @@ For this CLI path, a SQLite **checkpointer** saves graph state under the output 
 
 ## Command-line usage
 
-With the environment created above, `run.cmd` accepts a resume file or folder:
+From the project directory, pass a resume file or folder to `run.cmd` to convert it using the default layout, Template 1.
 
 ```powershell
 .\run.cmd "C:\Resumes\candidate.pdf"
@@ -122,25 +130,30 @@ With the environment created above, `run.cmd` accepts a resume file or folder:
 
 The launcher passes `--approve-all`. A single file uses the LangGraph workflow. A folder uses direct batch conversion, accepts one to five supported files, and writes successful documents to a new batch directory.
 
-To use the review CLI directly, select the project Python executable:
+For **Template 2**, use the project Python executable and pass `--template-id template2`. The first example converts a single resume. The second converts a folder containing one to five resumes.
 
 ```powershell
 $python = Join-Path $env:LOCALAPPDATA 'Coforge\ResumeStudio\venv\Scripts\python.exe'
-& $python -m resume_automation --inputs "C:\Resumes\candidate.pdf"
-& $python -m resume_automation --template-id template2 --inputs "C:\Resumes\incoming" --output "C:\Resumes\converted"
+$outputDir = "C:\Resumes\converted"
+& $python -m resume_automation --template-id template2 --inputs "C:\Resumes\candidate.pdf" --output $outputDir
+& $python -m resume_automation --template-id template2 --inputs "C:\Resumes\incoming" --output $outputDir
 ```
 
-If the command prints `Review <thread_id>`, inspect the pending review:
+Template 2 saves an editable DOCX and also exports a PDF when LibreOffice Writer succeeds. A folder run prints the batch output directory. If a single-file run prints `Review` followed by a thread ID, use that ID and the same output directory to inspect the pending review.
 
 ```powershell
-& $python -m resume_automation --show <thread_id>
+$threadId = Read-Host "Enter the thread ID printed by the converter"
+& $python -m resume_automation --show $threadId --output $outputDir
 ```
 
-After reviewing, approve it, optionally supplying a corrected schema-compatible JSON payload:
+After reviewing the extracted fields, choose the approval command that applies.
 
 ```powershell
-& $python -m resume_automation --approve <thread_id>
-& $python -m resume_automation --approve <thread_id> --corrected "C:\Resumes\corrected.json"
+# Approve the extracted fields
+& $python -m resume_automation --approve $threadId --output $outputDir
+
+# Approve with corrected fields
+& $python -m resume_automation --approve $threadId --corrected "C:\Resumes\corrected.json" --output $outputDir
 ```
 
 Use the same `--output` directory for conversion and review if you override the default, because it contains the checkpoint database. See all options with:
@@ -159,7 +172,7 @@ Settings can be supplied through environment variables or `.env`. Empty optional
 | `FALLBACK_API_KEY` | Backup credential for the same gateway | Optional |
 | `API_URL`, `MODEL_NAME`, `MAX_TOKENS` | Gateway endpoint, model, and response token budget | See `.env.example` |
 | `RESUME_INPUT_DIR`, `RESUME_OUTPUT_DIR` | Override CLI input and output paths | Local application data directory |
-| `RESUME_TEMPLATE_PATH` | Use a compatible Word template | Bundled master template |
+| `RESUME_TEMPLATE_PATH` | Override the Template 1 Word master | Bundled Template 1 master |
 | `SOFFICE_BIN` | Path to the LibreOffice executable | Detected installation |
 | `STUDIO_DATA_DIR` | Studio database and temporary work directory | `<output>/studio` |
 | `STUDIO_FILE_MB` | Maximum size per uploaded file | 10 MiB |
