@@ -2,7 +2,7 @@
 
 The repository has two orchestration paths. The single-resume CLI runs a checkpointed LangGraph with human review. The web Studio and folder CLI run independent slot conversions and can return partial batches. Both publish Word documents through the template registry. Studio also exports a PDF preview from the finished Word file.
 
-## Template 1 entry points and data flow
+## Entry points for both templates
 
 ```mermaid
 flowchart TD
@@ -20,14 +20,17 @@ flowchart TD
     L --> R[Registry and selected Word renderer]
     G --> R
     R --> X[Verified DOCX]
-    X -->|Studio| P[Writer PDF preview and PDFium pages]
+    X -->|Studio or Template 2 CLI| P[Writer PDF export]
+    P -->|Studio| V[PDFium preview pages]
 ```
 
 | Path | Reading, mapping and review | Publication |
 |---|---|---|
-| `python -m resume_automation --inputs FILE` | `cli.discover` and `process` identify a file and resume the SQLite-backed graph. `build_graph` also works with an in-memory checkpointer. | One DOCX under a directory derived from the thread ID. Completed checkpoints reuse the output; a deleted output can be rendered again from approved data. |
-| Folder CLI, including `batch_run.py` | `studio/directory.py` validates the file count, reads uploads in isolated subprocesses and uses `studio.conversion.render_document`. Worker count is bounded. | Successful DOCX files move from a temporary staging directory into a batch directory. Failures are reported per slot. No PDF conversion in this path. |
+| `python -m resume_automation --inputs FILE` | `cli.discover` and `process` identify a file and resume the SQLite-backed graph. `build_graph` also works with an in-memory checkpointer. | A DOCX under a directory derived from the thread ID, plus an optional PDF for Template 2. Completed checkpoints reuse the output; a deleted output can be rendered again from approved data. |
+| Folder CLI, including `batch_run.py` | `studio/directory.py` validates the file count, reads uploads in isolated subprocesses and uses `studio.conversion.render_document`. Worker count is bounded. | Successful DOCX files move from a temporary staging directory into a batch directory. Failures are reported per slot. For Template 2, the runner also publishes a PDF when Writer can export one. |
 | `resume-studio` | Waitress serves Flask. The default mode also starts the worker; `web` and `worker` can run separately. SQLite leases fence stale workers. Each pending slot runs in a timed subprocess. | The store saves the Word bytes, output name, warning count and available PDF. A preview failure still permits the Word download. A timeout after atomic Word publication can also recover that document. |
+
+Start with the [CLI dispatcher](../src/resume_automation/cli.py) for a file or folder. For a browser upload, follow the [API](../src/resume_automation/studio/app.py), [SQLite store](../src/resume_automation/studio/store.py), then the [worker](../src/resume_automation/studio/worker.py). Both the worker and the [folder runner](../src/resume_automation/studio/directory.py) call the same [per-file converter](../src/resume_automation/studio/conversion.py).
 
 ### Single-file LangGraph
 
@@ -43,9 +46,9 @@ The graph lives in [pipeline.py](../src/resume_automation/pipeline.py). SQLite t
 ### Extraction and mapping
 
 1. **Read source evidence.** The single-file path uses optional Docling Markdown, augmented with Word headers, footers, text boxes and structured table evidence or a second reading of the PDF text layer. A missing Docling installation uses the local reader. There is a separate native-text fallback for missing PDF model assets. The Studio reader uses structured Word paragraphs/cells and stories, native PDF text with local OCR for sparse/scanned pages, Writer normalization for DOC/ODT/RTF, local image OCR, or decoded text/HTML. Scanned and graphics-heavy documents can carry warnings. Canva-made resumes enter as their exported file type. [extraction.py](../src/resume_automation/extraction.py), [sources.py](../src/resume_automation/studio/sources.py)
-2. **Map evidence to the Template 1 contract.** The Coforge AI Studio router receives resume evidence with a strict JSON schema. It returns name, contacts, summary, grouped skills, education, achievements, total experience, certifications, projects and quality metadata. Each project carries organization, title, role, period, overview and responsibilities. Parsing converts the router's skill category array to the internal dictionary, retries malformed structured responses, recovers metadata from source blocks, and can request descriptive captions when a title is missing. School qualifications and certain soft skills are filtered by this contract. [schema.py](../src/resume_automation/schema.py), [overviews.py](../src/resume_automation/overviews.py)
+2. **Map evidence to the shared resume schema.** The Coforge AI Studio router receives resume evidence with a strict JSON schema. It returns name, contacts, summary, grouped skills, education, achievements, total experience, certifications, projects and quality metadata. Each project carries organization, title, role, period, overview and responsibilities. Parsing converts the router's skill category array to the internal dictionary, retries malformed structured responses, recovers metadata from source blocks, and can request descriptive captions when a title is missing. School qualifications and certain soft skills are filtered by this contract. [Gateway and response contract](../src/resume_automation/gateway.py), [response parsing](../src/resume_automation/extraction.py), [skill lists](../src/resume_automation/skill_lists.py), [project metadata](../src/resume_automation/project_metadata.py)
 3. **Check the mapping.** Coverage compares lists, duties and overviews against source evidence and can restore missing material. Verification flags unsupported fields, missing sections, weak confidence and ambiguous associations. Studio rejects insufficient content, counts warnings, uses its existing fallback for a missing name and can render unassigned passages as Additional Project Details. The graph follows its separate review loop. [coverage.py](../src/resume_automation/coverage.py), [validation.py](../src/resume_automation/validation.py), [conversion.py](../src/resume_automation/studio/conversion.py)
-4. **Map to the Template 1 layout.** The existing renderer makes a display copy, strips emails and the extracted phone from visible text, filters empty records, sorts projects and formats supported date ranges with a hyphen. The filename helper selects a role and sanitizes the name. Its legacy role-shortening and fallback behavior remain part of Template 1. [presentation.py](../src/resume_automation/presentation.py)
+4. **Prepare display fields.** Template 1 makes a display copy, strips emails and the extracted phone from visible text, filters empty records, sorts projects and formats supported date ranges with a hyphen. The filename helper selects a role and sanitizes the name. Its legacy role-shortening and fallback behavior remain part of Template 1. Template 2 fills paragraph prototypes from its universal Word master. [Template 2 renderer](../src/resume_automation/template2/render.py), [presentation.py](../src/resume_automation/presentation.py)
 
 ### Word and PDF rendering
 
@@ -86,7 +89,7 @@ As a second, local check on this fixture, the pre-refactor and registry DOCX fil
 
 A separate test registers a temporary alternate layout and verifies dispatch, separate output/cache identity, checkpoint reuse and rejection after deregistration. Existing tests cover format overrides, optional sections, coverage repair, SQLite review/resume, repeat output, API and partial batch behavior. Run `python -m unittest discover -v` in the project environment. [test_pipeline.py](../tests/test_pipeline.py), [test_studio.py](../tests/test_studio.py)
 
-## Template 2 backend
+## Template 2 output
 
 Studio and the folder CLI use the same upload validation, per-file conversion and source coverage as Template 1. The single-file CLI uses the shared extraction and review graph. Both layouts use the configured Coforge gateway. The Template 2 checkpoint namespace changes with the new master so a repeat conversion generates the current layout.
 
@@ -95,3 +98,7 @@ The bundled Word master is based on Coforge_Universal_Resume_Template.docx. The 
 The shared extractor reads skills in context across the full resume. Source recovery also scans explicit lists and table cells in the available text readings, merges repeated skill entries and retains product qualifiers. An environment can appear in its project and contribute individual technologies to the skills section.
 
 Studio serves a preview rendered from the master and publishes each successful DOCX, with a PDF preview when available. Template 2 folder and single-file CLI runs also export the PDF when Writer is available.
+
+### Earlier Template 2 checkpoints
+
+The current registry routes both bundled layouts through structured extraction. The single-file graph can also encounter a saved Template 2 review containing source records from the earlier evidence mapper. It applies the reviewer's corrections to those records and re-extracts the resume for the current renderer. Registered layouts with an explicit evidence mapper use the separate mapping branch. [Graph routing](../src/resume_automation/pipeline.py), [evidence and correction helpers](../src/resume_automation/template2/flow.py)

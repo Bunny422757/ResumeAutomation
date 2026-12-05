@@ -1,3 +1,5 @@
+"""Single-file conversion graph with persisted review, correction and publication steps."""
+
 from hashlib import sha256
 from pathlib import Path
 from typing import TypedDict
@@ -31,8 +33,7 @@ class OrchestrationState(TypedDict, total=False):
     coverage_issues: list[str]
 
 
-def build_graph(checkpointer=None, template_path=None,
-                output_dir=OUTPUT_DIR, extractor=extract_source):
+def build_graph(checkpointer=None, template_path=None, output_dir=OUTPUT_DIR, extractor=extract_source):
     def extraction(state):
         get_template(state.get("template_id", DEFAULT_TEMPLATE_ID))
         source = load_source_with_docling(Path(state["file_path"]))
@@ -41,17 +42,27 @@ def build_graph(checkpointer=None, template_path=None,
     def extract_fields(source):
         data = CoforgeResumeSchema.model_validate(extractor(source))
         coverage = source_coverage(data, source, repair=True)
-        return {"extracted_data": data.model_dump(), "flagged_issues": verify(data, source, coverage),
-                "coverage_issues": coverage, "overviews_checked": True}
+        return {
+            "extracted_data": data.model_dump(),
+            "flagged_issues": verify(data, source, coverage),
+            "coverage_issues": coverage,
+            "overviews_checked": True,
+        }
 
     def verification(state):
         return {"validation_passed": not state["flagged_issues"]}
 
     def review(state):
         evidence = {"source_records": state["source_records"]} if state.get("source_records") else {}
-        decision = interrupt({"file": state["file_path"], "issues": state["flagged_issues"],
-                              "coverage_issues": state.get("coverage_issues", []),
-                              "payload": state["extracted_data"], **evidence})
+        decision = interrupt(
+            {
+                "file": state["file_path"],
+                "issues": state["flagged_issues"],
+                "coverage_issues": state.get("coverage_issues", []),
+                "payload": state["extracted_data"],
+                **evidence,
+            }
+        )
         if not isinstance(decision, dict) or decision.get("approved") is not True:
             raise ValueError("Explicit review approval required.")
         if get_template(state.get("template_id", DEFAULT_TEMPLATE_ID)).evidence_mapper:
@@ -61,50 +72,67 @@ def build_graph(checkpointer=None, template_path=None,
             records = corrected_records(state, decision)
             source = SourceDocument("\n".join(record.text for record in records), [])
             fields = extract_fields(source)
-            return {**fields, "source_records": [], "reviewed_source_text": source.text,
-                    "validation_passed": not fields["flagged_issues"]}
-        reviewed = CoforgeResumeSchema.model_validate(decision.get("corrected_payload", state["extracted_data"]))
+            return {
+                **fields,
+                "source_records": [],
+                "reviewed_source_text": source.text,
+                "validation_passed": not fields["flagged_issues"],
+            }
+        reviewed = CoforgeResumeSchema.model_validate(
+            decision.get("corrected_payload", state["extracted_data"])
+        )
         coverage = state.get("coverage_issues", [])
         if "corrected_payload" in decision or "coverage_issues" not in state:
-            source = (SourceDocument(state["reviewed_source_text"], []) if state.get("reviewed_source_text")
-                      else load_source_with_docling(Path(state["file_path"])))
+            source = (
+                SourceDocument(state["reviewed_source_text"], [])
+                if state.get("reviewed_source_text")
+                else load_source_with_docling(Path(state["file_path"]))
+            )
             coverage = source_coverage(reviewed, source)
-        return {"extracted_data": reviewed.model_dump(), "validation_passed": not coverage,
-                "coverage_issues": coverage, "flagged_issues": coverage or state["flagged_issues"]}
+        return {
+            "extracted_data": reviewed.model_dump(),
+            "validation_passed": not coverage,
+            "coverage_issues": coverage,
+            "flagged_issues": coverage or state["flagged_issues"],
+        }
 
     def generate(state, config):
         if state.get("coverage_issues"):
             raise ValueError("Resolve the reported source omissions before generating the document.")
         selected_id = canonical_id(state.get("template_id", DEFAULT_TEMPLATE_ID))
         template = get_template(selected_id)
-        key = sha256(config["configurable"]["thread_id"].encode()).hexdigest()[:16]
+        thread_id = config["configurable"]["thread_id"]
+        folder_name = sha256(thread_id.encode()).hexdigest()[:16]
+        output_folder = Path(output_dir).resolve() / folder_name
         if template.evidence_mapper:
-            return publish_pair(template, state["extracted_data"], Path(output_dir).resolve() / key)
+            return publish_pair(template, state["extracted_data"], output_folder)
         data = CoforgeResumeSchema.model_validate(state["extracted_data"])
         master = template_path if selected_id == DEFAULT_TEMPLATE_ID else None
-        dest = template.write(data, Path(output_dir).resolve() / key, master=master)
+        document = template.write(data, output_folder, master=master)
         if template.export_cli_pdf:
             from .studio.conversion import optional_preview
 
-            pdf = optional_preview(dest, dest.parent)
-            return {"output_docx_path": str(dest), "output_pdf_path": str(pdf) if pdf else ""}
-        return {"output_docx_path": str(dest)}
+            preview = optional_preview(document, document.parent)
+            return {"output_docx_path": str(document), "output_pdf_path": str(preview) if preview else ""}
+        return {"output_docx_path": str(document)}
 
-    graph = StateGraph(OrchestrationState)
-    for name, node in [("extract", extraction), ("verify", verification),
-                       ("review", review), ("generate", generate)]:
-        graph.add_node(name, node)
-    graph.add_node("map_template2", mapping_node)
     def first_node(state):
         selected = get_template(state.get("template_id", DEFAULT_TEMPLATE_ID))
         return "map_template2" if selected.evidence_mapper else "extract"
 
+    def next_after_validation(state):
+        return "generate" if state["validation_passed"] else "review"
+
+    graph = StateGraph(OrchestrationState)
+    graph.add_node("extract", extraction)
+    graph.add_node("verify", verification)
+    graph.add_node("review", review)
+    graph.add_node("generate", generate)
+    graph.add_node("map_template2", mapping_node)
     graph.add_conditional_edges(START, first_node, ["map_template2", "extract"])
     graph.add_edge("map_template2", "verify")
     graph.add_edge("extract", "verify")
-    graph.add_conditional_edges("verify", lambda s: "generate" if s["validation_passed"] else "review",
-                                ["review", "generate"])
-    graph.add_conditional_edges("review", lambda s: "generate" if s["validation_passed"] else "review",
-                                ["generate", "review"])
+    graph.add_conditional_edges("verify", next_after_validation, ["review", "generate"])
+    graph.add_conditional_edges("review", next_after_validation, ["generate", "review"])
     graph.add_edge("generate", END)
     return graph.compile(checkpointer=checkpointer or InMemorySaver())

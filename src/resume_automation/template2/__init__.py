@@ -1,1 +1,1 @@
-"""Evidence-based mapping and publication for the second Coforge layout."""
+"""Universal Word renderer and support for earlier evidence-based review checkpoints."""

@@ -4,14 +4,14 @@ const byId = (id) => document.getElementById(id);
 const sessionKey = "coforge.activeBatch";
 const files = [];
 let config,
-  selected,
+  selectedLayout,
   submissionKey,
-  activeBatch,
-  timer,
-  sending = false;
+  activeBatchId,
+  pollTimer,
+  isSubmitting = false;
 
-function remember(value) {
-  activeBatch = value;
+function rememberBatch(value) {
+  activeBatchId = value;
   try {
     if (value) sessionStorage.setItem(sessionKey, value);
     else sessionStorage.removeItem(sessionKey);
@@ -34,10 +34,10 @@ function icon(name, className = "") {
   return svg;
 }
 
-function showStage(index, title, intro) {
-  ["upload", "processing", "results"].forEach((id, i) => {
-    byId(id).hidden = i !== index;
-  });
+function showStage(activeStage, title, intro) {
+  for (const stage of ["upload", "processing", "results"]) {
+    byId(stage).hidden = stage !== activeStage;
+  }
   byId("restart").hidden = true;
   if (byId("stage-title").textContent !== title) {
     byId("stage-title").textContent = title;
@@ -71,9 +71,9 @@ function fileRow(name, detail) {
 }
 
 function showLayout(id) {
-  selected = config.templates.find((layout) => layout.id === id);
-  byId("hero-page").src = selected.thumbnail;
-  byId("applied-template").textContent = selected.title;
+  selectedLayout = config.templates.find((layout) => layout.id === id);
+  byId("hero-page").src = selectedLayout.thumbnail;
+  byId("applied-template").textContent = selectedLayout.title;
   byId("example").disabled = false;
   for (const radio of byId("layouts").querySelectorAll("input")) {
     radio.checked = radio.value === id;
@@ -113,14 +113,14 @@ function buildSelector() {
 }
 
 function renderSelection() {
-  byId("layouts").disabled = sending;
-  const missing = selected.minBatchSize - files.length;
-  const rule = selected.minBatchSize === selected.maxBatchSize
-    ? "Exactly " + selected.minBatchSize
-    : selected.minBatchSize + "–" + selected.maxBatchSize;
+  byId("layouts").disabled = isSubmitting;
+  const missing = selectedLayout.minBatchSize - files.length;
+  const rule = selectedLayout.minBatchSize === selectedLayout.maxBatchSize
+    ? "Exactly " + selectedLayout.minBatchSize
+    : selectedLayout.minBatchSize + "–" + selectedLayout.maxBatchSize;
   byId("layout-hint").textContent = rule + " resumes per batch." +
     (missing > 0 && files.length ? " Add " + missing + " more to convert." : "");
-  count(files.length, "Files selected", selected.maxBatchSize);
+  count(files.length, "Files selected", selectedLayout.maxBatchSize);
   byId("selection").replaceChildren(
     ...files.map((file, index) => {
       const li = fileRow(
@@ -131,7 +131,7 @@ function renderSelection() {
       remove.className = "remove";
       remove.setAttribute("aria-label", "Remove " + file.name);
       remove.textContent = "×";
-      remove.disabled = sending;
+      remove.disabled = isSubmitting;
       remove.onclick = () => {
         files.splice(index, 1);
         submissionKey = null;
@@ -144,20 +144,20 @@ function renderSelection() {
     }),
   );
   byId("drop").classList.toggle("compact", files.length > 0);
-  byId("drop").hidden = files.length >= selected.maxBatchSize;
-  byId("choose").disabled = sending;
+  byId("drop").hidden = files.length >= selectedLayout.maxBatchSize;
+  byId("choose").disabled = isSubmitting;
   byId("convert").hidden = !files.length;
-  byId("convert").disabled = sending || missing > 0 || files.length > selected.maxBatchSize;
-  byId("convert").firstChild.textContent = sending
+  byId("convert").disabled = isSubmitting || missing > 0 || files.length > selectedLayout.maxBatchSize;
+  byId("convert").firstChild.textContent = isSubmitting
     ? "Submitting… "
     : "Convert batch ";
 }
 
 function addFiles(list) {
-  if (!config || sending || activeBatch) return;
+  if (!config || isSubmitting || activeBatchId) return;
   const added = Array.from(list);
   if (!added.length) return;
-  if (added.length + files.length > selected.maxBatchSize)
+  if (added.length + files.length > selectedLayout.maxBatchSize)
     return notice(
       "A batch holds up to five resumes. Remove a file or select fewer files.",
     );
@@ -215,7 +215,7 @@ async function api(url, options = {}) {
 
 byId("help").onclick = () => byId("guide").showModal();
 byId("example").onclick = () =>
-  openPreview(selected.title + " preview", selected.previewPdf, selected.thumbnail);
+  openPreview(selectedLayout.title + " preview", selectedLayout.previewPdf, selectedLayout.thumbnail);
 document.querySelectorAll(".close").forEach((button) => {
   button.onclick = () => button.closest("dialog").close();
 });
@@ -254,9 +254,9 @@ function showResults(data) {
     failed: "No resumes were converted",
   };
   showStage(
-    2,
+    "results",
     titles[data.state],
-    selected.title + " · " + data.completed + " of " + data.total + " resumes converted.",
+    selectedLayout.title + " · " + data.completed + " of " + data.total + " resumes converted.",
   );
   count(data.completed, "Resumes converted", data.total);
   const base = "/api/batches/" + data.id;
@@ -268,23 +268,23 @@ function showResults(data) {
 }
 
 function terminalError(message) {
-  showStage(1, "Batch unavailable", "Start a new batch when you are ready.");
+  showStage("processing", "Batch unavailable", "Start a new batch when you are ready.");
   byId("processing").hidden = true;
   byId("restart").hidden = false;
   notice(message);
 }
 
 async function poll() {
-  const id = activeBatch;
+  const id = activeBatchId;
   if (!id) return;
   try {
     const data = await api("/api/batches/" + id);
-    if (id !== activeBatch) return;
+    if (id !== activeBatchId) return;
     notice();
-    if (selected.id !== data.template_id) showLayout(data.template_id);
+    if (selectedLayout.id !== data.template_id) showLayout(data.template_id);
     if (["complete", "partial", "failed"].includes(data.state)) return showResults(data);
     showStage(
-      1,
+      "processing",
       "Processing resumes",
       "You can refresh this page while your batch is running.",
     );
@@ -299,24 +299,24 @@ async function poll() {
       li.dataset.status = slot.status;
       return li;
     }));
-    timer = setTimeout(poll, 1200);
+    pollTimer = setTimeout(poll, 1200);
   } catch (error) {
-    if (id !== activeBatch) return;
+    if (id !== activeBatchId) return;
     if (error.status === 404 || error.status === 401)
       return terminalError(error.message);
     notice("Connection interrupted. Reconnecting to your batch…");
-    timer = setTimeout(poll, 3500);
+    pollTimer = setTimeout(poll, 3500);
   }
 }
 
 byId("convert").onclick = async () => {
-  if (sending || !selected || files.length < selected.minBatchSize || files.length > selected.maxBatchSize) return;
-  sending = true;
+  if (isSubmitting || !selectedLayout || files.length < selectedLayout.minBatchSize || files.length > selectedLayout.maxBatchSize) return;
+  isSubmitting = true;
   submissionKey ??= crypto.randomUUID();
   renderSelection();
   notice();
   const body = new FormData();
-  body.append("template_id", selected.id);
+  body.append("template_id", selectedLayout.id);
   files.forEach((file) => body.append("files", file));
   try {
     const data = await api("/api/batches", {
@@ -324,21 +324,21 @@ byId("convert").onclick = async () => {
       headers: { "Idempotency-Key": submissionKey },
       body,
     });
-    remember(data.id);
+    rememberBatch(data.id);
     files.length = 0;
-    showStage(1, "Processing resumes", "Connecting to your batch…");
+    showStage("processing", "Processing resumes", "Connecting to your batch…");
     await poll();
   } catch (error) {
     notice(error.message || "Upload interrupted. Try the same batch again.");
   } finally {
-    sending = false;
-    if (!activeBatch) renderSelection();
+    isSubmitting = false;
+    if (!activeBatchId) renderSelection();
   }
 };
 
 function resetBatch() {
-  clearTimeout(timer);
-  remember(null);
+  clearTimeout(pollTimer);
+  rememberBatch(null);
   showLayout(config.defaultTemplateId);
   byId("slot-progress").replaceChildren();
   byId("progress-label").textContent = "";
@@ -346,7 +346,7 @@ function resetBatch() {
   byId("archive").removeAttribute("href");
   files.length = 0;
   submissionKey = null;
-  showStage(0, "Upload resumes", "Select one to five files to start your batch.");
+  showStage("upload", "Upload resumes", "Select one to five files to start your batch.");
   notice();
   renderSelection();
 }
@@ -365,10 +365,10 @@ async function init() {
     byId("picker").accept = config.extensions.join(",");
     renderSelection();
     try {
-      activeBatch = sessionStorage.getItem(sessionKey);
+      activeBatchId = sessionStorage.getItem(sessionKey);
     } catch {}
-    if (activeBatch) {
-      showStage(1, "Processing resumes", "Retrieving your batch…");
+    if (activeBatchId) {
+      showStage("processing", "Processing resumes", "Retrieving your batch…");
       await poll();
     }
   } catch {

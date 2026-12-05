@@ -3,8 +3,8 @@
 import re
 
 from .coverage import source_coverage
-from .extraction import overview_records, project_blocks
 from .presentation import DATE_RANGE
+from .project_metadata import overview_records, project_blocks
 from .schema import CoforgeResumeSchema
 
 

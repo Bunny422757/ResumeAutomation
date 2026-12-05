@@ -25,8 +25,11 @@ class StudioLayout:
 
 
 def canonical_id(value):
-    return next((key for key, t in TEMPLATE_REGISTRY.items()
-                 if t.studio and t.studio.public_id == value), value)
+    """Accept either the Studio identifier or the internal checkpoint identifier."""
+    for template_id, template in TEMPLATE_REGISTRY.items():
+        if template.studio and template.studio.public_id == value:
+            return template_id
+    return value
 
 
 Resume = TypeVar("Resume")
@@ -34,8 +37,14 @@ RendererInput = TypeVar("RendererInput", contravariant=True)
 
 
 class DocumentRenderer(Protocol[RendererInput]):
-    def __call__(self, data: RendererInput, template_path: Path, output_path: Path,
-                 *, additional_details: Sequence[str]) -> Path: ...
+    def __call__(
+        self,
+        data: RendererInput,
+        template_path: Path,
+        output_path: Path,
+        *,
+        additional_details: Sequence[str],
+    ) -> Path: ...
 
 
 @dataclass(frozen=True)
@@ -49,21 +58,40 @@ class ResumeTemplate(Generic[Resume]):
 
     def write(self, data, folder, *, master=None, additional_details=()):
         destination = Path(folder) / self.filename(data)
-        return self.renderer(data, self.master if master is None else master, destination,
-                             additional_details=additional_details)
+        return self.renderer(
+            data,
+            self.master if master is None else master,
+            destination,
+            additional_details=additional_details,
+        )
 
 
 TEMPLATE_REGISTRY = {
     DEFAULT_TEMPLATE_ID: ResumeTemplate(
-        MASTER_TEMPLATE, resume_filename, populate_coforge_document,
-        studio=StudioLayout("template1", "Template 1", "Profile and project tables", "template-page.webp",
-                           preview_pdf="template-preview.pdf"),
+        master=MASTER_TEMPLATE,
+        filename=resume_filename,
+        renderer=populate_coforge_document,
+        studio=StudioLayout(
+            "template1",
+            "Template 1",
+            "Profile and project tables",
+            "template-page.webp",
+            preview_pdf="template-preview.pdf",
+        ),
     ),
-    TEMPLATE2_ID: ResumeTemplate(Path(__file__).with_name("resources") / "template2.docx",
-                                 resume_filename, write_document,
-                                 studio=StudioLayout("template2", "Template 2", "Coforge universal resume",
-                                                     "template2-page.webp", preview_pdf="template2-preview.pdf"),
-                                 export_cli_pdf=True),
+    TEMPLATE2_ID: ResumeTemplate(
+        master=Path(__file__).with_name("resources") / "template2.docx",
+        filename=resume_filename,
+        renderer=write_document,
+        studio=StudioLayout(
+            "template2",
+            "Template 2",
+            "Coforge universal resume",
+            "template2-page.webp",
+            preview_pdf="template2-preview.pdf",
+        ),
+        export_cli_pdf=True,
+    ),
 }
 
 

@@ -44,40 +44,57 @@ def optional_preview(document, folder):
         return None
 
 
+def _render_evidence_document(suffix, content, folder, template_id):
+    from ..pipeline import build_graph
+
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=folder) as tmp:
+        source_file = Path(tmp) / ("source" + suffix)
+        source_file.write_bytes(content)
+        result = build_graph(output_dir=tmp).invoke(
+            {"file_path": str(source_file), "template_id": canonical_id(template_id)},
+            {"configurable": {"thread_id": "slot"}},
+        )
+        if result.get("__interrupt__"):
+            raise BatchError("Review required. " + " ".join(result["flagged_issues"]))
+        generated_pdf = Path(result["output_pdf_path"])
+        generated_docx = Path(result["output_docx_path"])
+        generated_pdf.replace(folder / generated_pdf.name)
+        return generated_docx.replace(folder / generated_docx.name), 0
+
+
 def render_document(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID):
+    """Extract one upload and publish its Word document, returning the review warning count."""
     layout = get_template(template_id)
     if layout.evidence_mapper:
-        from ..pipeline import build_graph
+        return _render_evidence_document(suffix, content, folder, template_id)
 
-        folder = Path(folder)
-        folder.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=folder) as tmp:
-            source_file = Path(tmp) / ("source" + suffix)
-            source_file.write_bytes(content)
-            result = build_graph(output_dir=tmp).invoke(
-                {"file_path": str(source_file), "template_id": canonical_id(template_id)},
-                {"configurable": {"thread_id": "slot"}},
-            )
-            if result.get("__interrupt__"):
-                raise BatchError("Review required. " + " ".join(result["flagged_issues"]))
-            pdf = Path(result["output_pdf_path"])
-            word = Path(result["output_docx_path"])
-            pdf.replace(folder / pdf.name)
-            return word.replace(folder / word.name), 0
     source = load_source(suffix, content)
-    data = CoforgeResumeSchema.model_validate(extract_source(source))
+    resume = CoforgeResumeSchema.model_validate(extract_source(source))
     additional_details = []
-    coverage = source_coverage(data, source, repair=True, additional_details=additional_details)
+    coverage = source_coverage(resume, source, repair=True, additional_details=additional_details)
     if not any(
-        (data.profile_summary, data.projects, data.technical_skills, data.certifications, data.education,
-         data.achievements, additional_details)
+        (
+            resume.profile_summary,
+            resume.projects,
+            resume.technical_skills,
+            resume.certifications,
+            resume.education,
+            resume.achievements,
+            additional_details,
+        )
     ):
         raise BatchError("Insufficient resume content was recognized. Supply a clearer original.")
-    warnings = verify(data, source, coverage)
-    if not data.full_name.strip():
-        data.full_name = "Candidate Profile"
-    document = layout.write(data, folder, master=template if canonical_id(template_id) == DEFAULT_TEMPLATE_ID else None,
-                            additional_details=additional_details)
+    warnings = verify(resume, source, coverage)
+    if not resume.full_name.strip():
+        resume.full_name = "Candidate Profile"
+    document = layout.write(
+        resume,
+        folder,
+        master=template if canonical_id(template_id) == DEFAULT_TEMPLATE_ID else None,
+        additional_details=additional_details,
+    )
     return document, len(warnings)
 
 

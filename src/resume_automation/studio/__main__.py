@@ -5,7 +5,7 @@ from threading import Event, Thread
 
 from waitress import serve
 
-from ..extraction import configured_llm
+from ..gateway import configured_llm
 from .app import create_app
 from .config import Settings
 from .worker import serve_worker
@@ -25,7 +25,7 @@ def main():
         if os.getenv("API_KEY", "").strip():
             configured_llm()
         else:
-            logging.getLogger(__name__).info("Template 2 is available locally. Template 1 requires API_KEY.")
+            logging.getLogger(__name__).info("Set API_KEY to convert resumes with either template.")
         if not settings.template.is_file():
             parser.error("The configured Word template is missing.")
     try:

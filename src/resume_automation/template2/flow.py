@@ -1,4 +1,4 @@
-"""Template 2 graph nodes, shared by the CLI and each Studio slot."""
+"""Graph helpers for evidence-based layouts and pending legacy Template 2 reviews."""
 
 from pathlib import Path
 from shutil import copyfile

@@ -214,16 +214,14 @@ The equivalent VS Code tasks are **Resume: unit tests** and **Resume: browser te
 
 ## Project structure
 
-| Location | Responsibility |
+To follow one resume through the code, start with its entry point and follow the matching path in the [conversion architecture guide](docs/template_architecture.md).
+
+| Start here | What to follow |
 | --- | --- |
-| `src/resume_automation/extraction.py` | Gateway request and structured extraction |
-| `src/resume_automation/schema.py` | Pydantic data contracts |
-| `src/resume_automation/coverage.py`, `overviews.py`, `validation.py` | Source matching, recovery, and review flags |
-| `src/resume_automation/pipeline.py` | LangGraph state, routing, interrupts, and generation |
-| `src/resume_automation/template_registry.py` | Layout registration and browser catalog |
-| `src/resume_automation/template2/` | Evidence mapping, review and flowing Word layout |
-| `src/resume_automation/template_engine.py`, `presentation.py` | Word rendering and display formatting |
-| `src/resume_automation/resources/` | Bundled Word masters |
-| `src/resume_automation/studio/` | Web server, upload validation, queue, workers, readers, and preview |
-| `src/resume_automation/studio/static/` | Browser interface and preview assets |
-| `tests/` | Unit tests, browser flow, demo, and mock gateway |
+| [Studio API](src/resume_automation/studio/app.py) | Accept a browser upload, queue the batch in SQLite, and serve its results. The [worker](src/resume_automation/studio/worker.py) runs each file through [batch conversion](src/resume_automation/studio/conversion.py). |
+| [Command-line entry point](src/resume_automation/cli.py) | A single file enters the [review graph](src/resume_automation/pipeline.py). A folder enters the [batch runner](src/resume_automation/studio/directory.py). |
+| [Extraction](src/resume_automation/extraction.py) | Turn source text into a validated resume using the [gateway](src/resume_automation/gateway.py) and [schema](src/resume_automation/schema.py). |
+| [Skill recovery](src/resume_automation/skill_lists.py) and [project matching](src/resume_automation/project_metadata.py) | Recover facts from the source. [Coverage](src/resume_automation/coverage.py) checks for omissions and [verification](src/resume_automation/validation.py) flags issues for review. |
+| [Template registry](src/resume_automation/template_registry.py) | Connect a layout choice to its [Word master](src/resume_automation/resources), filename, and renderer for [Template 1](src/resume_automation/template_engine.py) or [Template 2](src/resume_automation/template2/render.py). |
+| [Browser interface](src/resume_automation/studio/static) | Find the upload, progress, result and preview screens. |
+| [Tests](tests) | Exercise extraction, review, rendering, the batch API and the browser workflow with fictional resumes. |

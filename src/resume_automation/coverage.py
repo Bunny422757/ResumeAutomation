@@ -2,9 +2,10 @@
 import re
 from collections import Counter
 
-from .extraction import overview_records, project_blocks, recover_skill_lists
 from .overviews import RESPONSIBILITIES, sections
+from .project_metadata import overview_records, project_blocks
 from .schema import CoforgeResumeSchema, school_qualification
+from .skill_lists import recover_skill_lists
 
 
 def normalized(value):
