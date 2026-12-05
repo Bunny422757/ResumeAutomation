@@ -72,7 +72,7 @@ Template 2 uses the supplied Coforge universal Word layout. The candidate’s na
 The document presents the professional summary, certifications, technical skills, projects, achievements, and education in that order. **A main heading appears only when the resume has details for it.**
 
 - **Technical skills** are collected across the resume, including tables, summaries, job duties, and project environments. Lists labeled “Core Competencies,” “Tools,” or “Tech Stack” can all contribute to the same section. Repeated skills appear once there.
-- **Projects** are numbered. Each project can show its client, organization, role, duration, domain, environment, description, and contributions. Its technology stack stays with the project even when the same tools appear under Technical Skills. Project blocks omit the Location field.
+- **Projects** are numbered. Each project can show its client, organization, role, duration, domain, environment, description, and contributions. Responsibilities, duties, and deliverables appear once under **Key Contributions** for each project. Projects without work items omit this subheading. The technology stack stays with the project even when the same tools appear under Technical Skills. Project blocks omit the Location field.
 
 ## Supported files and limits
 

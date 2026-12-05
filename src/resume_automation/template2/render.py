@@ -1,6 +1,8 @@
 """Fill the supplied universal Word master using its own paragraphs and runs."""
 
+import re
 from copy import deepcopy
+from itertools import chain
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -8,12 +10,31 @@ from docx import Document
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
+from ..overviews import RESPONSIBILITIES
 from ..presentation import display_duration, display_resume, project_date_key
-from .mapping import mask
+from .mapping import MARK, mask
 
 
 def bullets(key, values):
     return [(key, clean) for value in values if (clean := mask(value))]
+
+
+def project_contributions(project):
+    """Keep source order and recover any bullets stored only in a named group."""
+    groups = project.contribution_groups
+    headings = {mask(group.heading).casefold().rstrip(" :") for group in groups}
+    seen = set()
+    items = []
+    for value in chain(project.responsibilities, *(group.items for group in groups)):
+        text = MARK.sub("", mask(value))
+        label, colon, remainder = text.partition(":")
+        if label.casefold().strip() in headings or re.fullmatch(RESPONSIBILITIES, label.strip(), re.I):
+            text = remainder.strip() if colon else ""
+        key = text.casefold().rstrip(".")
+        if key and key not in seen:
+            seen.add(key)
+            items.append(("project_1_contribution_1", text))
+    return items
 
 
 def project_entries(projects, additional_details):
@@ -27,22 +48,16 @@ def project_entries(projects, additional_details):
             ("Duration", duration), ("Domain", project.domain), ("Environment", project.environment),
         )]
         title, description = mask(project.project_title), mask(project.description)
-        grouped = {v for group in project.contribution_groups for v in group.items}
-        duties = bullets("project_1_contribution_1", (v for v in project.responsibilities if v not in grouped))
-        for group in project.contribution_groups:
-            items = bullets("project_1_group_contribution_1", group.items)
-            if items:
-                if heading := mask(group.heading):
-                    duties.append(("project_1_responsibility_group", heading))
-                duties.extend(items)
+        duties = project_contributions(project)
         if not (title or description or duties or any(value for _, value in fields)):
             continue
         number += 1
         entries.append(("project_1_name", f"Project {number}: ", title))
         entries.extend(("project_1_" + label.lower(), label + ": ", value) for label, value in fields)
         entries.append(("project_1_description", "Project Description: ", description))
-        entries.append(("Key Contributions:",))
-        entries.extend(duties)
+        if duties:
+            entries.append(("Key Contributions:",))
+            entries.extend(duties)
     return entries
 
 

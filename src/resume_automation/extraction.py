@@ -15,7 +15,7 @@ from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from langchain_core.language_models import LLM
 from pydantic import Field, SecretStr, ValidationError
 
-from .overviews import Section, match_sections, sections, word_sections
+from .overviews import RESPONSIBILITIES, Section, match_sections, sections, word_sections
 from .presentation import DATE_RANGE, display_duration
 from .schema import CoforgeResumeSchema, Contract, ProjectBlock, SkillCategory, router_schema, split_skills
 
@@ -66,8 +66,9 @@ records. Each project has organization_name, project_title, descriptive_title, r
 responsibilities, client, employer, location, domain, environment, contribution_groups.
 Copy client and employer separately only when attributable to the engagement. Copy the stated project
 location, business domain and environment verbatim. Use empty strings for absent metadata.
-Keep all contribution bullets in responsibilities. Also record explicitly titled subsets in
-contribution_groups as {heading, items}, using the identical bullets and source order. Otherwise use [].
+For each project, collect all work described in duties, responsibilities, tasks, deliverables,
+contributions and other work subsections into responsibilities. Copy the actual work items in source
+order, once each, omitting heading labels. Return an empty contribution_groups array.
 Use arrays of strings for private_names, profile_summary, education, achievements, certifications,
 responsibilities, items and missing_sections."""
 
@@ -144,6 +145,7 @@ def _repair_pdf_bullet_wraps(text: str) -> str:
             continue
         heading = re.sub(r"[^a-z]", "", line.casefold())
         if (current_bullet is not None and heading not in _PDF_HEADINGS and not _PDF_LABEL.match(line)
+                and not re.fullmatch(RESPONSIBILITIES, line.rstrip(" :"), re.I)
                 and not _SKILL_SECTION.fullmatch(line.rstrip(":")) and not _SKILL_CATEGORY.fullmatch(line.rstrip(":"))
                 and not re.match(r"^[\w &/()-]{1,40}\s*:|^.{1,100}\bexperience\s*:", line, re.I)):
             lines[current_bullet] += " " + line
@@ -520,8 +522,8 @@ def overview_evidence(block: str) -> str:
         content = line.strip("|* ")
         if re.match(r"^(?:project\s+)?(?:overview|summary|description)\b", content, re.I):
             in_responsibilities = False
-        elif re.match(r"^(?:(?:roles?(?:\s+(?:and|&)\s+))?responsibilit(?:y|ies)|duties|achievements)\b",
-                      content, re.I):
+        elif (re.fullmatch(RESPONSIBILITIES, content.partition(":")[0].strip(), re.I)
+              or re.match(r"^(?:responsibility|achievements)\b", content, re.I)):
             in_responsibilities = True
         if (in_responsibilities or re.match(r"^\s*(?:[-*•]|\d+[.)])\s+", line)
                 or re.match(r"^(?:environment|tools|methods|technologies|tech stack)\s*[:|]", content, re.I)):

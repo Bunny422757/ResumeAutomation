@@ -18,6 +18,7 @@ from resume_automation.pipeline import build_graph
 from resume_automation.schema import CoforgeResumeSchema
 from resume_automation.studio.app import create_app
 from resume_automation.studio.config import Settings
+from resume_automation.studio.conversion import render_document
 from resume_automation.studio.worker import process_slot
 from resume_automation.template2.mapping import (
     AWARDS,
@@ -209,7 +210,7 @@ class PublicationTests(unittest.TestCase):
                              ["Client: Retail Client", "Organization: Example Ltd", "Role: Senior Analyst",
                               "Duration: Jan 2023 – Mar 2023", "Domain: Retail", "Environment: Python"])
             self.assertEqual(sum(p.text == project["responsibilities"][-1] for p in doc.paragraphs), 1)
-            self.assertIn("Quality Checks", [p.text for p in doc.paragraphs])
+            self.assertNotIn("Quality Checks", [p.text for p in doc.paragraphs])
             self.assertFalse(doc.tables)
             starts = doc.element.xpath(".//w:bookmarkStart/@w:id")
             self.assertEqual(len(starts), len(set(starts)))
@@ -226,6 +227,47 @@ class PublicationTests(unittest.TestCase):
                 self.assertTrue(all("2024 Coforge" in p and "Location:" not in p for p in pages))
                 self.assertEqual(sum("Key Contributions:" in p for p in pages), 1)
                 self.assertTrue(all(len(p.split()) > 20 for p in pages))
+
+    def test_each_project_has_one_ordered_list_when_it_has_contributions(self):
+        data = payload()
+        first, second, third = data["projects"]
+        first.update(responsibilities=["Roles & Responsibilities:", "Reviewed releases.", "Ran tests."],
+                     contribution_groups=[
+                         {"heading": "Automation", "items": ["• ran   tests", "Built a test suite."]},
+                         {"heading": "Project Responsibilities", "items": ["Reviewed releases.", "Tracked defects."]},
+                     ])
+        second.update(responsibilities=[], contribution_groups=[
+            {"heading": "Release duties", "items": ["Reviewed releases."]}])
+        third.update(responsibilities=["Key Contributions:"], contribution_groups=[])
+        with TemporaryDirectory() as tmp:
+            path = get_template("template2").write(CoforgeResumeSchema.model_validate(data), Path(tmp))
+            actual = [(p.style.name, p.text) for p in Document(path).paragraphs
+                      if p.style.name in ("Coforge Project", "Coforge Subheading", "Coforge Bullet")]
+        projects = actual[next(i for i, (style, _) in enumerate(actual) if style == "Coforge Project"):]
+        self.assertEqual(projects, [
+            ("Coforge Project", "Project 1: Project 3"), ("Coforge Subheading", "Key Contributions:"),
+            ("Coforge Bullet", "Reviewed releases."), ("Coforge Bullet", "Ran tests."),
+            ("Coforge Bullet", "Built a test suite."), ("Coforge Bullet", "Tracked defects."),
+            ("Coforge Project", "Project 2: Project 2"), ("Coforge Subheading", "Key Contributions:"),
+            ("Coforge Bullet", "Reviewed releases."), ("Coforge Project", "Project 3: Project 1"),
+        ])
+
+    def test_recover_work_items_from_separate_source_headings(self):
+        data = payload()
+        project = data["projects"][0]
+        project.update(project_title="Warehouse Migration", responsibilities=["Built the staging tables."])
+        data["projects"] = [project]
+        source = ("Test Candidate\nProject: Warehouse Migration\nClient: Org 3\n"
+                  "Roles & Responsibilities:\n- Built the staging tables.\n"
+                  "Project Deliverables:\n- Delivered the release checklist.\n"
+                  "Key Contributions:\n- Validated the migration.")
+        with TemporaryDirectory() as tmp, patch("resume_automation.studio.conversion.extract_source",
+                                                return_value=data):
+            path, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
+            paragraphs = [p.text for p in Document(path).paragraphs]
+        start = paragraphs.index("Key Contributions:")
+        self.assertEqual(paragraphs[start:], ["Key Contributions:", "Built the staging tables.",
+                                             "Delivered the release checklist.", "Validated the migration."])
 
     def test_one_through_five_deliver_word_files_even_without_pdf(self):
         with TemporaryDirectory() as tmp, patch("resume_automation.studio.conversion.extract_source",

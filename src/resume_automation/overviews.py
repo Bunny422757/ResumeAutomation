@@ -2,13 +2,15 @@
 import re
 from dataclasses import dataclass
 
-
 from docx.table import _Cell
 
 from .presentation import DATE_RANGE, display_duration
 
 _OVERVIEW = re.compile(r"^(?:project\s+)?(?:overview|description|summary)\s*(?:[:|]\s*(.*)|$)", re.I)
-RESPONSIBILITIES = r"(?:(?:my|key|project|primary|main|core)\s+)?(?:(?:roles?|duties)\s*(?:&|and)\s*)?responsibilities"
+RESPONSIBILITIES = (
+    r"(?:(?:my|key|project|primary|main|core)\s+)?"
+    r"(?:(?:(?:roles?|duties)\s*(?:&|and)\s*)?responsibilities|duties|contributions?|tasks?|deliverables?)"
+)
 _IDENTITY = re.compile(
     r"^(client(?: name)?|customer(?: name)?|organi[sz]ation(?: name)?|name of the project|"
     r"project(?: name| title|\s*#?\d+)?)\s*[:|]\s*(.+)", re.I)
