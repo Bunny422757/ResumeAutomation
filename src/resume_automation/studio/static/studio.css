@@ -168,15 +168,18 @@ svg {
   right: 15%;
   width: 57%;
   border-radius: 4px;
-  aspect-ratio: 612/792;
   box-shadow: 0 13px 32px #03162855;
   transform-origin: 60% 75%;
 }
 .front-paper {
   transform: rotate(8deg);
   background: white;
-  object-fit: cover;
+  height: auto;
   animation: paper-in 0.65s ease-out;
+}
+.back-paper,
+.middle-paper {
+  aspect-ratio: 612/792;
 }
 .back-paper {
   transform: rotate(-13deg) translate(-12%, 7%);
@@ -680,6 +683,7 @@ dialog::backdrop {
     font-size: 15px;
   }
   .art {
+    right: 0;
     width: 44%;
   }
   .front-paper,
@@ -718,7 +722,7 @@ dialog::backdrop {
     min-height: 200px;
   }
   .hero-copy {
-    max-width: 75%;
+    max-width: 67%;
     padding: 25px 0;
   }
   .hero h1 {
@@ -733,16 +737,15 @@ dialog::backdrop {
     font-size: 12px;
   }
   .art {
-    right: -70px;
-    width: 39%;
+    width: 30%;
     opacity: 0.85;
   }
   .front-paper,
   .back-paper,
   .middle-paper {
-    width: 105%;
-    top: 65px;
-    right: -12%;
+    width: 90%;
+    top: 48px;
+    right: 9%;
   }
   .columns {
     grid-template-columns: 1fr;
@@ -793,9 +796,6 @@ dialog::backdrop {
 @media (max-width: 360px) {
   .workspace {
     display: none;
-  }
-  .hero-copy {
-    max-width: 83%;
   }
 }
 @media (prefers-reduced-motion: reduce) {
