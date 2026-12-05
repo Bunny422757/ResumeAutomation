@@ -4,9 +4,9 @@ from collections import Counter
 
 from .overviews import NUMBERED_PROJECT, RESPONSIBILITIES, sections
 from .presentation import project_date_key
-from .project_metadata import overview_records, project_blocks
+from .project_metadata import listed_project, overview_records, project_blocks
 from .schema import CoforgeResumeSchema, school_qualification
-from .skill_lists import recover_skill_lists
+from .skill_lists import recover_skill_lists, source_skill
 
 
 def normalized(value):
@@ -102,13 +102,23 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
     skills = {category: items.copy() for category, items in data.technical_skills.items()}
     recover_skill_lists(skills, source.text)
     recover_skill_lists(skills, source.pdf_text)
-    evidence = normalized(source.text + "\n" + source.pdf_text)
+    skill_text = " ".join((source.text + "\n" + source.pdf_text).replace("**", "").split())
+    evidence = skill_text.casefold()
     for project in data.projects:
         if project.environment and normalized(project.environment) in evidence:
             recover_skill_lists(skills, "Environment: " + project.environment)
     cleaned = CoforgeResumeSchema.clean_skills(skills)
     if repair:
-        data.technical_skills = cleaned
+        grounded = {}
+        for category, items in cleaned.items():
+            for item in items:
+                if value := source_skill(item, skill_text):
+                    grounded.setdefault(category, []).append(value)
+                else:
+                    warning = f"Omitted unverified skill: {item!r}."
+                    if warning not in source.warnings:
+                        source.warnings.append(warning)
+        data.technical_skills = CoforgeResumeSchema.clean_skills(grounded)
     else:
         present = {normalized(v) for items in data.technical_skills.values() for v in items}
         issues.extend(f"Missing technical skill from source: {v!r}." for items in cleaned.values()
@@ -150,7 +160,8 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
                     issues.append(f"Project {i} missing source {field}: {sorted(values)!r}.")
                     if additional_details is not None:
                         additional_details.extend(f"{field.replace('_', ' ').capitalize()}: {v}" for v in sorted(values))
-        named_block = next((b for b in (pdf_block, text_block) if NUMBERED_PROJECT.match(b)), "")
+        named_block = next((b for b in (pdf_block, text_block)
+                            if NUMBERED_PROJECT.match(b) or listed_project(b, project.project_title)), "")
         duties = list(listed_items(named_block or (record.text if record else ""), RESPONSIBILITIES))
         if repair and named_block and duties:
             project.responsibilities[:] = duties

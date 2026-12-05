@@ -164,6 +164,85 @@ class MappingTests(unittest.TestCase):
 
 class PublicationTests(unittest.TestCase):
     @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_dated_roles_share_the_employer_header_and_keep_separate_duties(self, gateway):
+        doc = Document()
+        for line in ("Taylor Example", "Load, performance, and scalability testing.", "REST and SOAP API testing.",
+                     "Functional, system, integration, regression, sanity, and UAT testing.",
+                     "Experience", "Example Company | Kochi", "Promoted to Principal Engineer.",
+                     "Principal Engineer | Mar 2026 – Sep 2026", "Led quality engineering.",
+                     "Senior Engineer | May 2023 – Feb 2026", "Reviewed automation",
+                     "code with the team."):
+            doc.add_paragraph(line, style="List Bullet" if line.startswith(("Led ", "Reviewed ", "code ")) else None)
+        source = BytesIO()
+        doc.save(source)
+        projects = [dict(organization_name="Example Company", employer="Example Company", location="Kochi",
+                         project_title="", role=role, duration="", description="", descriptive_title=False,
+                         responsibilities=[duty]) for role, duty in (
+                             ("Senior Engineer", "Reviewed automation code with the team."),
+                             ("Principal Engineer", "Led quality engineering."),
+                         )]
+        data = dict(payload(), full_name="Taylor Example", projects=projects, email=None, phone=None,
+                    profile_summary=[], certifications=[], technical_skills={
+                        "QA": ["Load testing", "system testing", "sanity testing", "REST API testing", "InventedTool"]})
+        with TemporaryDirectory() as tmp:
+            gateway.return_value = router_json(data)
+            path, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2")
+            paragraphs = [p.text for p in Document(path).paragraphs]
+            self.assertEqual([p for p in paragraphs if p.startswith("Duration: ")],
+                             ["Duration: Mar 2026 – Sep 2026", "Duration: May 2023 – Feb 2026"])
+            self.assertEqual(paragraphs.count("Organization: Example Company"), 2)
+            self.assertIn("QA: Load testing, system testing, sanity testing, REST API testing", paragraphs)
+            self.assertLess(paragraphs.index("Led quality engineering."),
+                            paragraphs.index("Reviewed automation code with the team."))
+            projects[0]["responsibilities"] = ["Led quality engineering."]
+            gateway.return_value = router_json(data)
+            with self.assertRaisesRegex(BatchError, "Led quality engineering"):
+                render_document(".docx", source.getvalue(), Path(tmp), template_id="template2")
+
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_project_list_under_role_preserves_titles_without_copying_the_employment_dates(self, gateway):
+        source = ("Taylor Example\nEngineer | Provider | Jan 2020 – Dec 2022\n- Client: Shop Ltd\n"
+                  "Projects:\n- Billing – Replace the ledger\n- Claims – Migrate old records\n"
+                  "Responsibilities:\n- Tested billing and claims.\nAnalyst | Provider | Jan 2019 – Dec 2019\n"
+                  "- Client: Shop Ltd\nProjects:\n- Retail – Analyse invoices\nResponsibilities:\n"
+                  "- Analysed retail invoices.")
+        projects = [dict(organization_name="Shop Ltd", client="Shop Ltd", employer="Provider",
+                         project_title=name, role=role, duration="Jan 2020 – Dec 2022", description="",
+                         descriptive_title=False, responsibilities=[])
+                    for name, role in (("Billing", "Engineer"), ("Claims", "Engineer"), ("Retail", "Analyst"))]
+        gateway.return_value = router_json(dict(payload(), full_name="Taylor Example", projects=projects,
+                                                email=None, phone=None, certifications=[], profile_summary=[],
+                                                technical_skills={}))
+        with TemporaryDirectory() as tmp:
+            path, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
+            paragraphs = [p.text for p in Document(path).paragraphs]
+        self.assertEqual(paragraphs.count("Duration: "), 3)
+        self.assertIn("Project 2: Claims – Migrate old records", paragraphs)
+        self.assertEqual(paragraphs.count("Analysed retail invoices."), 1)
+        self.assertLess(paragraphs.index("Project 3: Retail – Analyse invoices"),
+                        paragraphs.index("Analysed retail invoices."))
+
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_client_above_repeated_project_headers_and_year_only_dates(self, gateway):
+        source = ("Taylor Example\nExample Bank\nProject: First | Role: Test Lead\nDuration: Year 2019-2020\n"
+                  "Project Responsibilities:\n- Built the first suite.\nExample Bank\n"
+                  "Project: Second | Role: Test Lead\nDuration: Year 2023- 2026\n"
+                  "Project Responsibilities:\n- Built the second suite.")
+        projects = [dict(organization_name="Example Bank", client="Example Bank", project_title=name,
+                         role="Test Lead", duration="", description="", descriptive_title=False,
+                         responsibilities=[]) for name in ("First", "Second")]
+        gateway.return_value = router_json(dict(payload(), full_name="Taylor Example", projects=projects,
+                                                email=None, phone=None, certifications=[], profile_summary=[],
+                                                technical_skills={}))
+        with TemporaryDirectory() as tmp:
+            path, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
+            paragraphs = [p.text for p in Document(path).paragraphs]
+        self.assertEqual(paragraphs.count("Client: Example Bank"), 2)
+        self.assertIn("Project 1: Second", paragraphs)
+        self.assertIn("Duration: Year 2023- 2026", paragraphs)
+        self.assertLess(paragraphs.index("Built the second suite."), paragraphs.index("Built the first suite."))
+
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
     def test_numbered_project_boundaries_dates_and_contributions(self, gateway):
         from resume_automation.extraction import _repair_pdf_bullet_wraps
 

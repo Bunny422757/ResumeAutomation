@@ -118,3 +118,27 @@ def recover_skill_lists(skills: dict[str, list[str]], markdown: str) -> None:
 
 def is_skill_heading(text: str) -> bool:
     return bool(_SKILL_SECTION.fullmatch(text) or _SKILL_CATEGORY.fullmatch(text))
+
+
+def source_skill(skill: str, evidence: str) -> str:
+    """Resolve an extracted skill using literal text or a shared noun in a source list."""
+    def find(pattern):
+        return re.search(r"(?<!\w)" + pattern + r"(?!\w)", evidence, re.I)
+
+    if find(re.escape(skill)):
+        return skill
+    # "Load, performance, and scalability testing" supplies "Load testing".
+    first, _, rest = skill.partition(" ")
+    if rest and re.fullmatch(r"(?:[\w-]+ )?(?:testing|tests|automation)", rest, re.I):
+        separator = r"(?:,\s*(?:and )?| (?:and|or) |/)"
+        if find(re.escape(first) + r"(?:" + separator + r"[\w-]+){1,8} " + re.escape(rest)):
+            return skill
+    # Prefer the author's phrasing for a parenthesized tool or coordinated action.
+    tool = re.fullmatch(r"(.+) \(([^()]+)\)", skill)
+    if tool and (match := find(re.escape(tool[1]) + r" (?:using|with) " + re.escape(tool[2]))):
+        return match[0]
+    if rest and (match := find(re.escape(first) + r" [\w-]+ and " + re.escape(rest))):
+        return match[0]
+    if skill.casefold().endswith(" testing") and (match := find(re.escape(skill[:-8]))):
+        return match[0]
+    return ""

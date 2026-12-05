@@ -255,7 +255,7 @@ class PipelineTests(unittest.TestCase):
         self.data["total_experience"] = "13.5 years"
         gateway.return_value = router_json(self.data)
         source = SourceDocument(
-            "Project Title: Project 3\nClient: Citi Bank\nResponsibilities\n"
+            "Technical Skills: Python\nProject Title: Project 3\nClient: Citi Bank\nResponsibilities\n"
             "- Supported VISA, Mastercard, PULSE and Ethoca.\n"
             "Professional Achievements/Awards\n- Earned the client excellence award.\n"
             "Educational Qualifications\n- MCA (PG)\n- BCA (UG)\n- Class XII", [])
@@ -695,7 +695,7 @@ class PipelineTests(unittest.TestCase):
         extractor = Mock(return_value=self.data)
         graph = build_graph(template_path=MASTER, output_dir=self.folder, extractor=extractor)
         status = process(graph, self.source, True)
-        key = sha256(b"coforge-v8\0" + self.source.read_bytes()).hexdigest()
+        key = sha256(b"coforge-v9\0" + self.source.read_bytes()).hexdigest()
         config = {"configurable": {"thread_id": key}}
         graph.update_state(config, {"overviews_checked": False}, as_node="generate")
         self.assertEqual(process(graph, self.source, True), status)

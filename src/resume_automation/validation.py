@@ -5,8 +5,9 @@ import re
 from .coverage import source_coverage
 from .overviews import NUMBERED_PROJECT
 from .presentation import DATE_RANGE, display_duration
-from .project_metadata import overview_records, project_blocks
+from .project_metadata import overview_records, project_blocks, structured_header
 from .schema import CoforgeResumeSchema
+from .skill_lists import source_skill
 
 
 def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None):
@@ -17,6 +18,7 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
 
     def quote_text(value):
         # Docling and the native text layer may encode the same date separator differently.
+        value = re.sub(r"(?<=[\w,)])[^\S\n]*\n\s*[-•]\s+(?=[a-z])", " ", value)
         return " ".join(value.replace("–", "-").replace("—", "-").split())
 
     text = quote_text(source.text) + "\n" + quote_text(source.pdf_text)
@@ -47,7 +49,9 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
     if not data.technical_skills:
         issues.append("Missing technical skills.")
     for category, items in data.technical_skills.items():
-        check(f"skills in {category}", items, flags=re.I)
+        for item in items:
+            if source_skill(item, text) != item:
+                check(f"skills in {category}", [item], flags=re.I)
     if not data.projects:
         issues.append("Zero project history detected.")
     records = overview_records(data.projects, source)
@@ -79,7 +83,7 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
                 issues.append(issue)
                 if unsupported is not None:
                     unsupported.append(issue)
-        if record and not named:
+        if record and not named and (record in source.tables or not any(map(structured_header, (native, markdown)))):
             evidence += "\n" + quote_text(record.text)
             if record.overview and not project.description:
                 issues.append(f"Explicit overview missing from {label}.")
