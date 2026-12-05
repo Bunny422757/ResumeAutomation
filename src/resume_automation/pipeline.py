@@ -9,11 +9,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from .coverage import source_coverage
-from .extraction import extract_source, load_source_with_docling
+from .extraction import SourceDocument, extract_source, load_source_with_docling
 from .paths import OUTPUT_DIR
 from .schema import CoforgeResumeSchema
-from .template2.flow import mapping_node, publish_pair, review_correction
-from .template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
+from .template2.flow import corrected_records, mapping_node, publish_pair, review_correction
+from .template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
 from .validation import verify
 
 
@@ -26,6 +26,7 @@ class OrchestrationState(TypedDict, total=False):
     output_docx_path: str
     output_pdf_path: str
     source_records: list[dict]
+    reviewed_source_text: str
     overviews_checked: bool
     coverage_issues: list[str]
 
@@ -35,6 +36,9 @@ def build_graph(checkpointer=None, template_path=None,
     def extraction(state):
         get_template(state.get("template_id", DEFAULT_TEMPLATE_ID))
         source = load_source_with_docling(Path(state["file_path"]))
+        return extract_fields(source)
+
+    def extract_fields(source):
         data = CoforgeResumeSchema.model_validate(extractor(source))
         coverage = source_coverage(data, source, repair=True)
         return {"extracted_data": data.model_dump(), "flagged_issues": verify(data, source, coverage),
@@ -52,10 +56,18 @@ def build_graph(checkpointer=None, template_path=None,
             raise ValueError("Explicit review approval required.")
         if get_template(state.get("template_id", DEFAULT_TEMPLATE_ID)).evidence_mapper:
             return review_correction(state, decision)
+        if state.get("source_records") and canonical_id(state["template_id"]) == TEMPLATE2_ID:
+            # Resume pending reviews created by the previous local evidence mapper.
+            records = corrected_records(state, decision)
+            source = SourceDocument("\n".join(record.text for record in records), [])
+            fields = extract_fields(source)
+            return {**fields, "source_records": [], "reviewed_source_text": source.text,
+                    "validation_passed": not fields["flagged_issues"]}
         reviewed = CoforgeResumeSchema.model_validate(decision.get("corrected_payload", state["extracted_data"]))
         coverage = state.get("coverage_issues", [])
         if "corrected_payload" in decision or "coverage_issues" not in state:
-            source = load_source_with_docling(Path(state["file_path"]))
+            source = (SourceDocument(state["reviewed_source_text"], []) if state.get("reviewed_source_text")
+                      else load_source_with_docling(Path(state["file_path"])))
             coverage = source_coverage(reviewed, source)
         return {"extracted_data": reviewed.model_dump(), "validation_passed": not coverage,
                 "coverage_issues": coverage, "flagged_issues": coverage or state["flagged_issues"]}
@@ -71,6 +83,11 @@ def build_graph(checkpointer=None, template_path=None,
         data = CoforgeResumeSchema.model_validate(state["extracted_data"])
         master = template_path if selected_id == DEFAULT_TEMPLATE_ID else None
         dest = template.write(data, Path(output_dir).resolve() / key, master=master)
+        if template.export_cli_pdf:
+            from .studio.conversion import optional_preview
+
+            pdf = optional_preview(dest, dest.parent)
+            return {"output_docx_path": str(dest), "output_pdf_path": str(pdf) if pdf else ""}
         return {"output_docx_path": str(dest)}
 
     graph = StateGraph(OrchestrationState)

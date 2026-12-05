@@ -13,7 +13,9 @@ from docx import Document
 from langgraph.types import Command
 from PIL import Image
 
+from resume_automation.extraction import SourceDocument, extract_source
 from resume_automation.pipeline import build_graph
+from resume_automation.schema import CoforgeResumeSchema
 from resume_automation.studio.app import create_app
 from resume_automation.studio.config import Settings
 from resume_automation.studio.worker import process_slot
@@ -31,6 +33,8 @@ from resume_automation.template2.mapping import (
 )
 from resume_automation.template2.source import read_evidence
 from resume_automation.template_registry import TEMPLATE_REGISTRY, get_template
+
+from .test_pipeline import payload, router_json
 
 
 def mapped(text):
@@ -153,51 +157,122 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(
             [i.text for i in data.sections[JOBS] if i.kind == "title"], ["Senior Analyst", "Analyst"]
         )
-        with TemporaryDirectory() as tmp:
-            doc = Document(get_template("template2").write(data, Path(tmp)))
-            self.assertEqual(doc.tables[0].rows[1].cells[1].text, "")
-            self.assertFalse(doc.element.xpath(".//w:tblHeader | .//w:cantSplit | .//w:trHeight"))
+        self.assertEqual(data.sections["Presentations"][0].rows[1], ["Sampling", "", "2021"])
 
 
 class PublicationTests(unittest.TestCase):
+    def test_only_sections_with_displayable_details_are_rendered(self):
+        data = payload()
+        data.update(profile_summary=["https://example.com"], certifications=[" "],
+                    technical_skills={}, education=["Bachelor of Science"], achievements=[],
+                    projects=[dict(project_title="", organization_name="", role="", location="Pune",
+                                   responsibilities=[])])
+        with TemporaryDirectory() as tmp:
+            layout = get_template("template2")
+            resume = CoforgeResumeSchema.model_validate(data)
+            doc = Document(layout.write(resume, Path(tmp)))
+            self.assertEqual([p.text for p in doc.paragraphs], ["Education:", "Bachelor of Science"])
+            doc = Document(layout.write(resume, Path(tmp), additional_details=["Reviewed the migration."]))
+            self.assertEqual([p.text for p in doc.paragraphs],
+                             ["Projects Details:", "Reviewed the migration.", "Education:", "Bachelor of Science"])
+
     def test_review_resume_and_multi_page_artifacts(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = root / "resume.txt"
-            duties = "\n".join(
-                f"- Verified the complete source reconciliation for distinct delivery number {i}."
-                for i in range(150)
-            )
-            path.write_text(
-                "Morgan Example\nSenior Analyst\nProjects\nProject: Migration\n"
-                "Duration: Mar 2026 to Mar 2025\n" + duties,
-                encoding="utf8",
-            )
-            graph = build_graph(output_dir=root)
+            data = payload()
+            project = data["projects"][0]
+            project.update(role="Senior Analyst", project_title="Migration", employer="Example Ltd",
+                           client="Retail Client", domain="Retail", location="Pune", environment="Python",
+                           responsibilities=[f"Verified the source reconciliation for delivery number {i}."
+                                             for i in range(150)])
+            project["contribution_groups"] = [{"heading": "Quality Checks", "items": project["responsibilities"][-2:]}]
+            data.update(full_name="Morgan Example", projects=[project])
+            path.write_text("Morgan Example\nProjects\nProject: Migration\n" +
+                            "\n".join("- " + text for text in project["responsibilities"]), encoding="utf8")
+            graph = build_graph(output_dir=root, extractor=lambda _: data)
             config = {"configurable": {"thread_id": "review-test"}}
             result = graph.invoke({"file_path": str(path), "template_id": "template2"}, config)
             self.assertTrue(result["__interrupt__"])
             self.assertFalse(list(root.rglob("*.docx")))
-            self.assertTrue(graph.invoke(Command(resume={"approved": True}), config)["__interrupt__"])
-            correction = {"line 5": "Duration: Mar 2025 to Mar 2026"}
-            done = graph.invoke(Command(resume={"approved": True, "corrected_payload": correction}), config)
+            done = graph.invoke(Command(resume={"approved": True, "corrected_payload": data}), config)
             word = Path(done["output_docx_path"])
             self.assertEqual(word.name, "Morgan Example - Senior Analyst.docx")
             self.assertEqual(word.with_suffix(".pdf"), Path(done["output_pdf_path"]))
             doc = Document(word)
-            self.assertEqual(sum(p.text == "Project Details:" for p in doc.paragraphs), 1)
+            self.assertEqual(sum(p.text == "Projects Details:" for p in doc.paragraphs), 1)
             self.assertEqual(sum(p.text == "Key Contributions:" for p in doc.paragraphs), 1)
             self.assertTrue(any(p.text.endswith("number 149.") for p in doc.paragraphs))
-            with ZipFile(word) as z:
-                self.assertFalse(
-                    any(b'TargetMode="External"' in z.read(n) for n in z.namelist() if n.endswith(".rels"))
-                )
+            self.assertEqual([p.text for p in doc.paragraphs if p.style.name == "Coforge Section"],
+                             ["Professional Summary:", "CERTIFICATIONS", "TECHNICAL SKILLS", "Projects Details:"])
+            self.assertEqual([p.text for p in doc.paragraphs if p.style.name == "Coforge Metadata"],
+                             ["Client: Retail Client", "Organization: Example Ltd", "Role: Senior Analyst",
+                              "Duration: Jan 2023 – Mar 2023", "Domain: Retail", "Environment: Python"])
+            self.assertEqual(sum(p.text == project["responsibilities"][-1] for p in doc.paragraphs), 1)
+            self.assertIn("Quality Checks", [p.text for p in doc.paragraphs])
+            self.assertFalse(doc.tables)
+            starts = doc.element.xpath(".//w:bookmarkStart/@w:id")
+            self.assertEqual(len(starts), len(set(starts)))
+            self.assertEqual(starts, doc.element.xpath(".//w:bookmarkEnd/@w:id"))
+            with ZipFile(word) as z, ZipFile(get_template("template2").master) as reference:
+                for part in ("word/styles.xml", "word/numbering.xml", "word/footer1.xml", "word/media/image1.png"):
+                    self.assertEqual(z.read(part), reference.read(part))
+                self.assertNotIn(b"[Client Name]", z.read("word/document.xml"))
             with pdfium.PdfDocument(word.with_suffix(".pdf")) as pdf:
                 pages = [p.get_textpage().get_text_bounded() for p in pdf]
                 self.assertGreater(len(pages), 1)
-                self.assertTrue(all("Morgan Example" in p and "2024 Coforge" in p for p in pages))
+                self.assertIn("Morgan Example", pages[0])
+                self.assertTrue(all("Morgan Example" not in p for p in pages[1:]))
+                self.assertTrue(all("2024 Coforge" in p and "Location:" not in p for p in pages))
                 self.assertEqual(sum("Key Contributions:" in p for p in pages), 1)
                 self.assertTrue(all(len(p.split()) > 20 for p in pages))
+
+    def test_one_through_five_deliver_word_files_even_without_pdf(self):
+        with TemporaryDirectory() as tmp, patch("resume_automation.studio.conversion.extract_source",
+                                               return_value=payload()), patch(
+                "resume_automation.studio.conversion.render_preview", side_effect=RuntimeError):
+            app = create_app(replace(Settings.load(), directory=Path(tmp)))
+            client = app.test_client()
+            card = next(t for t in client.get("/api/session").json["templates"] if t["id"] == "template2")
+            self.assertEqual((card["minBatchSize"], card["maxBatchSize"]), (1, 5))
+            store = app.extensions["batch_store"]
+            for count in range(1, 6):
+                with self.subTest(count=count):
+                    response = client.post("/api/batches", headers={"Idempotency-Key": str(uuid4())},
+                                           data={"template_id": "template2", "files": [
+                                               (BytesIO(b"Test Candidate"), "resume.txt") for _ in range(count)]})
+                    self.assertEqual(response.status_code, 202)
+                    batch, lease = store.claim()
+                    for slot in store.pending(batch):
+                        store.renew(batch, lease, slot)
+                        process_slot(store, batch, lease, slot, Path(tmp) / batch)
+                    status = client.get(response.headers["Location"]).json
+                    self.assertEqual(status["completed"], count)
+                    for item in status["files"]:
+                        word = Document(BytesIO(client.get(item["download_url"]).data))
+                        self.assertIn("TECHNICAL SKILLS", [p.text for p in word.paragraphs])
+
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_distributed_skills_and_project_metadata(self, gateway):
+        data = payload()
+        data["projects"] = [dict(data["projects"][0], project_title="Warehouse Migration")]
+        data["technical_skills"] = {"Streaming": ["Kafka"]}
+        gateway.return_value = router_json(data)
+        source = SourceDocument("Built event streams with Kafka.\nCore Competencies\n"
+                                "| Category | Tools |\n| Programming Languages | Python, SQL |\n"
+                                "Education\nBachelor of Science\nProject: Warehouse Migration\n"
+                                "Client: Shop Ltd\nOrganization: Delivery Ltd\nLocation: Pune\n"
+                                "Environment: AWS (EC2, S3), python\nDatabaseS\nSnowflake\n"
+                                "KEY ACHIEVEMENTS\nWon a prize.", [],
+                                "Testing tools: Playwright, SQL | Tech Stack: Redis\n"
+                                "Key Skills & Tools\nDocker\nInterpersonal Skills\nPublic speaking")
+        result = extract_source(source)
+        skills = [x for values in result["technical_skills"].values() for x in values]
+        self.assertCountEqual(skills, ["Kafka", "Python", "SQL", "AWS (EC2, S3)", "Snowflake",
+                                       "Playwright", "Redis", "Docker"])
+        project = result["projects"][0]
+        self.assertEqual((project["client"], project["employer"], project["location"]),
+                         ("Shop Ltd", "Delivery Ltd", "Pune"))
 
     def test_registry_exposes_another_layout_and_worker_progress(self):
         with TemporaryDirectory() as tmp:
@@ -228,7 +303,8 @@ class PublicationTests(unittest.TestCase):
                 store.renew(batch, lease, 2)
                 self.assertEqual([r["status"] for r in client.get(url).json["progress"]],
                                  ["failed", "processing"])
-                process_slot(store, batch, lease, 2, Path(tmp))
+                with patch("resume_automation.studio.conversion.extract_source", return_value=payload()):
+                    process_slot(store, batch, lease, 2, Path(tmp))
                 result = client.get(url).json
                 self.assertEqual((result["state"], result["template_id"]), ("partial", "template3"))
                 self.assertTrue(result["files"][1]["preview_url"])
@@ -252,7 +328,7 @@ class PublicationTests(unittest.TestCase):
                     data={"template_id": selection, "files": files},
                 )
 
-            self.assertEqual(submit("template2", 4).status_code, 422)
+            self.assertEqual(submit("template2", 6).status_code, 422)
             self.assertEqual(submit("unknown").status_code, 422)
             response = submit("template2")
             self.assertEqual(response.status_code, 202)

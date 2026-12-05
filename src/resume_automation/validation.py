@@ -74,4 +74,9 @@ def verify(data: CoforgeResumeSchema, source, coverage=None):
                 continue
             check(f"{label} {field}", [getattr(project, field)], evidence)
         check(f"{label} responsibilities", project.responsibilities, evidence)
+        for field in ("client", "employer", "location", "domain", "environment"):
+            if value := getattr(project, field):
+                check(f"{label} {field}", [value], evidence)
+        for group in project.contribution_groups:
+            check(f"{label} contribution group", [group.heading, *group.items], evidence)
     return issues

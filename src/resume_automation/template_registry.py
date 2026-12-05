@@ -6,8 +6,6 @@ from typing import Callable, Generic, Protocol, Sequence, TypeVar
 
 from .paths import MASTER_TEMPLATE
 from .presentation import resume_filename
-from .template2.mapping import filename as template2_filename
-from .template2.mapping import map_resume
 from .template2.render import write_document
 from .template2.source import Evidence
 from .template_engine import populate_coforge_document
@@ -47,6 +45,7 @@ class ResumeTemplate(Generic[Resume]):
     renderer: DocumentRenderer[Resume]
     evidence_mapper: Callable[[list[Evidence]], Resume] | None = None
     studio: StudioLayout | None = None
+    export_cli_pdf: bool = False
 
     def write(self, data, folder, *, master=None, additional_details=()):
         destination = Path(folder) / self.filename(data)
@@ -61,9 +60,10 @@ TEMPLATE_REGISTRY = {
                            preview_pdf="template-preview.pdf"),
     ),
     TEMPLATE2_ID: ResumeTemplate(Path(__file__).with_name("resources") / "template2.docx",
-                                 template2_filename, write_document, map_resume,
-                                 StudioLayout("template2", "Template 2", "Section headings and bullet lists",
-                                              "template2-page.webp", min_files=5)),
+                                 resume_filename, write_document,
+                                 studio=StudioLayout("template2", "Template 2", "Coforge universal resume",
+                                                     "template2-page.webp", preview_pdf="template2-preview.pdf"),
+                                 export_cli_pdf=True),
 }
 
 

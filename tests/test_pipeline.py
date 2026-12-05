@@ -565,7 +565,7 @@ class PipelineTests(unittest.TestCase):
         thread = run().split("Review ")[1]
         pending = json.loads(run("--show", thread))
         self.assertTrue(any("confidence" in issue for issue in pending["issues"]))
-        self.assertEqual(pending["payload"], self.data)
+        self.assertEqual(pending["payload"], CoforgeResumeSchema.model_validate(self.data).model_dump())
         corrected = self.folder / "corrected.json"
         corrected.write_text(json.dumps(self.data), encoding="utf-8")
         generated = run("--approve", thread, "--corrected", str(corrected))

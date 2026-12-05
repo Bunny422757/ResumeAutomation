@@ -99,6 +99,11 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
 
     skills = {category: items.copy() for category, items in data.technical_skills.items()}
     recover_skill_lists(skills, source.text)
+    recover_skill_lists(skills, source.pdf_text)
+    evidence = normalized(source.text + "\n" + source.pdf_text)
+    for project in data.projects:
+        if project.environment and normalized(project.environment) in evidence:
+            recover_skill_lists(skills, "Environment: " + project.environment)
     cleaned = CoforgeResumeSchema.clean_skills(skills)
     if repair:
         data.technical_skills = cleaned

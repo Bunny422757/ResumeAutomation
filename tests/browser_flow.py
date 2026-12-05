@@ -166,13 +166,16 @@ def verify_files(page, total=5, successful=range(5), template="Template 1"):
                     cells = " ".join(c.text for row in table.rows for c in row.cells)
                     assert project["project_title"] in cells, project["project_title"]
         else:
-            assert doc.sections[0].header.paragraphs[0].text.strip() == name
-            headings = [p.text for p in doc.paragraphs if p.style.name == "Resume Section"]
-            assert headings[:2] == ["Professional Summary:", "Technical Skills:"], headings
+            assert doc.sections[0].first_page_header._element.xpath(".//w:t/text()") == [name]
+            headings = [p.text for p in doc.paragraphs if p.style.name == "Coforge Section"]
+            expected = ["Professional Summary:", "TECHNICAL SKILLS"]
+            if facts(name)["projects"]:
+                expected.append("Projects Details:")
+            assert headings == expected, headings
             assert any(SUMMARY in p.text for p in doc.paragraphs)
             assert len(doc.tables) == 0
             if i == 4:
-                assert "Project Details:" in headings
+                assert "Projects Details:" in headings
         with ZipFile(event.value.path()) as package:
             digest = sha256()
             for part in sorted(package.namelist()):
@@ -187,7 +190,7 @@ def verify_files(page, total=5, successful=range(5), template="Template 1"):
             if template == "Template 1":
                 assert doc.tables[0].cell(0, 0).text.strip() == NAMES[i]
             else:
-                assert doc.sections[0].header.paragraphs[0].text.strip() == NAMES[i]
+                assert doc.sections[0].first_page_header._element.xpath(".//w:t/text()") == [NAMES[i]]
     return packages
 
 
@@ -235,8 +238,8 @@ def run(live=False, screenshots=None, base_url=None):
             page.get_by_role("button", name="New batch").click()
             page.locator("#picker").set_input_files(paths[:4])
             page.get_by_role("radio", name=re.compile("Template 2")).check()
-            expect(page.locator("#convert")).to_be_disabled()
-            expect(page.locator("#layout-hint")).to_contain_text("Add 1 more")
+            expect(page.locator("#convert")).to_be_enabled()
+            expect(page.locator("#layout-hint")).to_contain_text("1–5 resumes")
             page.locator("#picker").set_input_files(paths[4:])
             page.get_by_role("button", name="Preview the template").click()
             expect(page.locator("#frame")).to_have_attribute("src", "/assets/template2-page.webp")

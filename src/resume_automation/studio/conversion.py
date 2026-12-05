@@ -1,6 +1,7 @@
 import logging
 from dataclasses import dataclass
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 import pypdfium2 as pdfium
@@ -28,6 +29,19 @@ def render_preview(document, folder):
         if not len(pdf):
             raise RuntimeError("PDF rendering produced an empty document.")
     return preview
+
+
+def optional_preview(document, folder):
+    try:
+        # A short Writer profile path also works in deeply nested Windows batch slots.
+        with TemporaryDirectory() as tmp:
+            rendered = render_preview(document, Path(tmp))
+            preview = Path(folder) / rendered.name
+            copyfile(rendered, preview)
+            return preview
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Preview unavailable error_type=%s", type(exc).__name__)
+        return None
 
 
 def render_document(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID):
@@ -72,9 +86,4 @@ def convert(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPL
     document, warnings = render_document(suffix, content, folder, template, template_id=template_id)
     if layout.evidence_mapper:
         return Result(document, document.with_suffix(".pdf"), warnings)
-    try:
-        preview = render_preview(document, folder)
-    except Exception as exc:
-        logging.getLogger(__name__).warning("Preview unavailable error_type=%s", type(exc).__name__)
-        preview = None
-    return Result(document, preview, warnings)
+    return Result(document, optional_preview(document, folder), warnings)

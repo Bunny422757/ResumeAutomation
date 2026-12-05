@@ -16,7 +16,13 @@ from .schema import CoforgeResumeSchema
 from .studio.config import FORMATS
 from .studio.directory import convert_directory
 from .studio.uploads import BatchError
-from .template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE_REGISTRY, canonical_id, get_template
+from .template_registry import (
+    DEFAULT_TEMPLATE_ID,
+    TEMPLATE2_ID,
+    TEMPLATE_REGISTRY,
+    canonical_id,
+    get_template,
+)
 
 
 def discover(folder):
@@ -47,7 +53,9 @@ _thread_locks = [Lock() for _ in range(64)]
 
 def _source_digest(path: Path, template_id=DEFAULT_TEMPLATE_ID) -> str:
     digest = sha256(b"coforge-v7\0")
-    if template_id != DEFAULT_TEMPLATE_ID:
+    if template_id == TEMPLATE2_ID:
+        digest = sha256(b"coforge-universal-v2\0")
+    elif template_id != DEFAULT_TEMPLATE_ID:
         # Domain-separate new layouts from every legacy v7 source digest.
         digest = sha256(b"coforge-template\0" + template_id.encode() + b"\0")
     with path.open("rb") as source:

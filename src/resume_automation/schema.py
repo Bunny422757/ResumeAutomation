@@ -14,8 +14,19 @@ class Contract(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
+class ContributionGroup(Contract):
+    heading: str
+    items: list[str]
+
+
 class ProjectBlock(Contract):
     organization_name: str
+    client: str = ""
+    employer: str = ""
+    location: str = ""
+    domain: str = ""
+    environment: str = ""
+    contribution_groups: list[ContributionGroup] = Field(default_factory=list)
     project_title: str
     descriptive_title: bool = Field(default=False, description="True when the title is a descriptive caption rather than an explicit project name")
     role: str
@@ -63,6 +74,7 @@ class CoforgeResumeSchema(Contract):
     @classmethod
     def clean_skills(cls, categories: dict[str, list[str]]) -> dict[str, list[str]]:
         result: dict[str, list[str]] = {}
+        names: dict[str, str] = {}
         seen: set[str] = set()
         for category, entries in categories.items():
             for entry in entries:
@@ -73,7 +85,8 @@ class CoforgeResumeSchema(Contract):
                     ):
                         continue
                     seen.add(key)
-                    result.setdefault(category.strip(), []).append(item)
+                    name = names.setdefault(category.strip().casefold(), category.strip())
+                    result.setdefault(name, []).append(item)
         return result
 
 

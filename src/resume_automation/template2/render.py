@@ -1,71 +1,127 @@
-"""Typeset verified source fields into the clean Template 2 Word master."""
+"""Fill the supplied universal Word master using its own paragraphs and runs."""
 
+from copy import deepcopy
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from docx import Document
-from docx.shared import Pt
+from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
 
-from .mapping import MappedResume
+from ..presentation import display_duration, display_resume, project_date_key
+from .mapping import mask
 
 
-def write_document(data: MappedResume, template_path, output_path, *, additional_details=()):
-    if data.issues:
-        raise ValueError("Resolve the Template 2 review issues before publication.")
+def bullets(key, values):
+    return [(key, clean) for value in values if (clean := mask(value))]
+
+
+def project_entries(projects, additional_details):
+    entries = bullets("project_1_contribution_1", additional_details)
+    number = 0
+    for project in sorted(projects, key=lambda p: project_date_key(p.duration), reverse=True):
+        duration = display_duration(project.duration).replace(" - ", " – ") or project.duration
+        employer = project.employer or (project.organization_name if not project.client else "")
+        fields = [(label, mask(value)) for label, value in (
+            ("Client", project.client), ("Organization", employer), ("Role", project.role),
+            ("Duration", duration), ("Domain", project.domain), ("Environment", project.environment),
+        )]
+        title, description = mask(project.project_title), mask(project.description)
+        grouped = {v for group in project.contribution_groups for v in group.items}
+        duties = bullets("project_1_contribution_1", (v for v in project.responsibilities if v not in grouped))
+        for group in project.contribution_groups:
+            items = bullets("project_1_group_contribution_1", group.items)
+            if items:
+                if heading := mask(group.heading):
+                    duties.append(("project_1_responsibility_group", heading))
+                duties.extend(items)
+        if not (title or description or duties or any(value for _, value in fields)):
+            continue
+        number += 1
+        entries.append(("project_1_name", f"Project {number}: ", title))
+        entries.extend(("project_1_" + label.lower(), label + ": ", value) for label, value in fields)
+        entries.append(("project_1_description", "Project Description: ", description))
+        entries.append(("Key Contributions:",))
+        entries.extend(duties)
+    return entries
+
+
+def write_document(data, template_path, output_path, *, additional_details=()):
+    resume = display_resume(data)
     doc = Document(template_path)
-    header = doc.sections[0].header.paragraphs[0]
-    name = header.add_run(data.name)
-    name.bold = True
-    name.font.name = "Calibri"
-    name.font.size = Pt(15)
-    doc.core_properties.title = data.name
+    body = doc.element.body
+    prototypes = {}
+    for paragraph in doc.paragraphs:
+        # The master names each example field with a Word bookmark.
+        bookmarks = paragraph._p.xpath("w:bookmarkStart/@w:name")
+        key = bookmarks[0] if bookmarks else paragraph.text
+        prototypes[key] = paragraph._p
+        body.remove(paragraph._p)
+
+    header = doc.sections[0].first_page_header._element
+    name_node, = header.xpath(".//w:t[text()='[CANDIDATE NAME]']")
+    name = mask(resume.full_name) or "Candidate Profile"
+    name_node.text = name
+    doc.core_properties.title = name
     expected = []
-    for title, items in data.sections.items():
-        doc.add_paragraph(title, style="Resume Section")
-        expected.append(title)
-        for index, item in enumerate(items):
-            if item.kind == "table":
-                ncols = max(map(len, item.rows))
-                table = doc.add_table(rows=0, cols=ncols)
-                table.autofit = False
-                widths = item.widths if len(item.widths) == ncols and all(item.widths) else [1] * ncols
-                section = doc.sections[0]
-                space = section.page_width - section.left_margin - section.right_margin
-                for col, width in zip(table.columns, widths):
-                    col.width = round(space * width / sum(widths))
-                for row_idx, values in enumerate(item.rows):
-                    cells = table.add_row().cells
-                    for col_idx, value in enumerate(values):
-                        p = cells[col_idx].paragraphs[0]
-                        p.style = "Resume Field"
-                        p.add_run(value).bold = row_idx == 0
-                continue
-            style = {
-                "title": "Resume Entry",
-                "bullet": "Resume Bullet",
-                "field": "Resume Field",
-                "duties": "Resume Field",
-                "text": "Normal",
-            }[item.kind]
-            p = doc.add_paragraph(style=style)
-            if index == 0 and item.kind == "title":
-                p.paragraph_format.space_before = Pt(0)
-            if item.label:
-                p.add_run(item.label + ": ").bold = True
-            run = p.add_run(item.text)
-            if item.kind == "duties":
-                run.bold = True
-                p.paragraph_format.keep_with_next = True
-            expected.append(p.text)
+    bookmark_id = max(map(int, header.xpath(".//w:bookmarkStart/@w:id")), default=0)
+
+    def emit(key, *parts):
+        nonlocal bookmark_id
+        node = deepcopy(prototypes[key])
+        # Keep the master's run boundaries in Writer. Every cloned field needs
+        # its own bookmark pair, including repeated skills and contributions.
+        for start, end in zip(node.xpath("w:bookmarkStart"), node.xpath("w:bookmarkEnd"), strict=True):
+            bookmark_id += 1
+            start.set(qn("w:id"), str(bookmark_id))
+            end.set(qn("w:id"), str(bookmark_id))
+            start.set(qn("w:name"), f"{start.get(qn('w:name'))}_{bookmark_id}")
+        body.sectPr.addprevious(node)
+        paragraph = Paragraph(node, doc)
+        if parts:
+            for run, value in zip(paragraph.runs, parts, strict=True):
+                run.text = value
+        expected.append((paragraph.style.name, "".join(parts) if parts else key))
+
+    def section(title, entries):
+        if entries:
+            emit(title)
+            for entry in entries:
+                emit(*entry)
+
+    summary = " ".join(filter(None, map(mask, resume.profile_summary)))
+    experience = mask(resume.total_experience)
+    if experience and experience.casefold() not in summary.casefold():
+        summary = " ".join(filter(None, (summary, "Total experience: " + experience)))
+    if summary:
+        emit("Professional Summary:")
+        emit("professional_summary", summary)
+
+    section("CERTIFICATIONS", bullets("certification_1", resume.certifications))
+    skill_entries = []
+    for category, skills in resume.technical_skills.items():
+        values = ", ".join(filter(None, map(mask, skills)))
+        if values:
+            skill_entries.append(("skill_1_category", mask(category) or "Technical Skills", ": ", values))
+    section("TECHNICAL SKILLS", skill_entries)
+    section("Projects Details:", project_entries(resume.projects, additional_details))
+    section("KEY ACHIEVEMENTS", bullets("achievement_1", resume.achievements))
+    section("Education:", bullets("education_1", resume.education))
+
     target = Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(target)
-    check = Document(target)
-    if [p.text for p in check.paragraphs] != expected or check.sections[0].header.paragraphs[
-        0
-    ].text.strip() != data.name:
-        raise ValueError("Template 2 document text failed verification.")
-    matrices = [i.rows for items in data.sections.values() for i in items if i.kind == "table"]
-    actual = [[[c.text for c in row.cells] for row in table.rows] for table in check.tables]
-    if actual != [[r + [""] * (max(map(len, rows)) - len(r)) for r in rows] for rows in matrices]:
-        raise ValueError("Template 2 table content failed verification.")
+    with NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as temp:
+        staged = Path(temp.name)
+    try:
+        doc.save(staged)
+        checked = Document(staged)
+        actual = [(p.style.name, p.text) for p in checked.paragraphs]
+        layout = checked.sections[0]
+        header_names = layout.first_page_header._element.xpath(".//w:t/text()")
+        if (actual != expected or not layout.different_first_page_header_footer or header_names != [name]
+                or layout.header._element.xpath(".//w:t/text()")):
+            raise ValueError("The saved universal resume differs from the populated template.")
+        staged.replace(target)
+    finally:
+        staged.unlink(missing_ok=True)
     return target

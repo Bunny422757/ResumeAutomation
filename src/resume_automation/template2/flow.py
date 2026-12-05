@@ -22,7 +22,7 @@ def mapping_node(state):
     }
 
 
-def review_correction(state, decision):
+def corrected_records(state, decision):
     # Only an explicit reviewer edit changes evidence. Remap and repeat all
     # privacy, ordering and period checks before releasing the document.
     records = [Evidence.model_validate(e) for e in state["source_records"]]
@@ -50,6 +50,11 @@ def review_correction(state, decision):
                 raise ValueError("A reviewed correction must contain source text.")
             else:
                 e.text = corrected
+    return records
+
+
+def review_correction(state, decision):
+    records = corrected_records(state, decision)
     data = get_template(state["template_id"]).evidence_mapper(records)
     return {
         "extracted_data": data.model_dump(),

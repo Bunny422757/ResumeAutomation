@@ -59,7 +59,7 @@ Studio's `render_preview` runs headless LibreOffice Writer with an isolated prof
 |---|---|
 | `GET /`, `/assets/…`, `GET /health` | Static frontend and SQLite health check. |
 | `GET /api/session` | Establish a same-site, HTTP-only ownership cookie. Return file types, file size, retention and batch-size limits. |
-| `POST /api/batches` | Accept multipart `files`, an optional `template_id` and a UUID `Idempotency-Key`. Template 1 accepts 1–5 files. Template 2 requires exactly five. Validate per upload, persist the batch and return 202 with its ID. |
+| `POST /api/batches` | Accept multipart `files`, an optional `template_id` and a UUID `Idempotency-Key`. Both templates accept 1–5 files. Validate per upload, persist the batch and return 202 with its ID. |
 | `GET /api/batches/<id>` | Return owner-scoped progress and terminal file results, warnings and errors. During processing, `progress` lists each slot and its state. The worker sets its active slot when renewing the lease and clears it when reclaiming a batch. Successful slots in a partial batch remain available. |
 | `GET /api/batches/<id>/files/<slot>/download` or `…/preview` | Serve one DOCX attachment or the available PDF inline. |
 | `GET /api/batches/<id>/files/<slot>/pages/<n>` | Return a rasterized preview page and page count. |
@@ -71,7 +71,7 @@ The frontend is plain HTML, CSS and JavaScript in `studio/static`. The upload vi
 
 | Component | Responsibility |
 |---|---|
-| `TEMPLATE_REGISTRY` | Trusted backend mapping keyed by stable ID. The `template_1` entry binds the existing configured master, filename function and renderer. The `template_2` entry binds its own evidence mapper, filename function, master and renderer. The public IDs are `template1` and `template2`. `get_template` rejects unknown IDs. |
+| `TEMPLATE_REGISTRY` | Trusted backend mapping keyed by stable ID. The `template_1` entry binds the existing configured master, filename function and renderer. The `template_2` entry binds the same extraction contract and filename function to the universal Word master and its renderer. The public IDs are `template1` and `template2`. `get_template` rejects unknown IDs. |
 | `ResumeTemplate.write` | Given validated data and an output folder, select the registered filename and master and invoke the renderer. A supplied legacy master path overrides the registered master for that call. The renderer owns display mapping and layout-specific verification. Template 1's mapper stays inside its established presentation/rendering functions. |
 | CLI graph | `process(..., template_id=...)` stores the selection in initial graph state. Old states without the key resolve to `template_1`. The default retains the exact v7 source digest, output directory and SQLite thread identity. Other registered IDs have separate digest namespaces so identical source bytes cannot reuse another layout's approved document. Direct graph callers supply the ID in initial state and own the matching thread ID. |
 | Studio conversion | `render_document` and `convert` accept an optional keyword `template_id`. The Studio worker reads the persisted batch selection. The directory CLI passes its selection to each slot. Existing Template 1 callers retain their positional master path override. Additional Project Details pass through the registry. The preview exporter consumes the published DOCX independently of layout. |
@@ -88,14 +88,10 @@ A separate test registers a temporary alternate layout and verifies dispatch, se
 
 ## Template 2 backend
 
-The single-file CLI, folder CLI and Studio slot use the same graph branch. Template 2 enters at `map_template2`, uses the shared verification and review transitions, then stages its DOCX and PDF together for publication. Its mapping branch runs locally. A source location identifies the evidence behind each mapped item and review correction. [Graph](../src/resume_automation/pipeline.py) · [Template 2 nodes](../src/resume_automation/template2/flow.py)
+Studio and the folder CLI use the same upload validation, per-file conversion and source coverage as Template 1. The single-file CLI uses the shared extraction and review graph. Both layouts use the configured Coforge gateway. The Template 2 checkpoint namespace changes with the new master so a repeat conversion generates the current layout.
 
-| Stage | Behavior |
-|---|---|
-| Read | The Studio reader supplies native PDF pages, OCR results, Word stories or converted text. The evidence reader adds PDF layout and source spans and preserves Word paragraph and table associations. |
-| Map and verify | The registry's mapper builds ordered, populated sections, removes contact details and normalizes supported dates. Coverage and factual issues interrupt the graph. A single-file CLI correction updates the referenced source record and repeats mapping and verification. Studio reports an unresolved issue on the individual slot. |
-| Publish | A clean master supplies the running Coforge artwork, footer, page geometry and styles. The renderer reopens the DOCX and verifies the body, name and tables. Headless Writer produces the matching PDF in an isolated profile. Both files must be available for a successful Template 2 slot. |
-| Batch and API | The public API and folder CLI accept five files for Template 2. The batch stores the selection in SQLite, includes it in idempotency checks and passes it to every retry. Existing database rows default to Template 1. Status rows expose per-file errors, Word downloads and PDF previews. Folder runs produce one directory per batch and use slot directories for duplicate names. |
-| Frontend | Radio cards are built from the session catalog. Studio submits the selected public ID, restores the applied layout on refresh and shows individual queued, converting, completed and failed slots. The results use per-file download and preview links and the existing batch ZIP. |
+The bundled Word master is based on Coforge_Universal_Resume_Template.docx. The renderer replaces the candidate-name placeholder in the first-page header and fills copies of the original body paragraphs. Section order, project labels, styles, bullet numbering, logo, page geometry and footer come from the supplied document. A section heading appears only when it has displayable content. The logo and footer repeat on later pages. Each numbered project retains its own client, employer, role, duration, domain, environment, description and contributions. Optional contribution subheadings use the master's subheading style.
 
-The detailed reference specification and validation report are retained locally with the candidate materials. Portable unit and browser tests use synthetic resumes.
+The shared extractor reads skills in context across the full resume. Source recovery also scans explicit lists and table cells in the available text readings, merges repeated skill entries and retains product qualifiers. An environment can appear in its project and contribute individual technologies to the skills section.
+
+Studio serves a preview rendered from the master and publishes each successful DOCX, with a PDF preview when available. Template 2 folder and single-file CLI runs also export the PDF when Writer is available.

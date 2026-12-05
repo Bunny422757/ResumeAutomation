@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .config import Settings
-from .conversion import render_document
+from .conversion import optional_preview, render_document
 from .uploads import BatchError, batch_member_name, read_upload, require_batch_size
 
 
@@ -18,7 +18,9 @@ def _convert_file(path, slot, root, template, template_id=DEFAULT_TEMPLATE_ID):
         upload = read_upload(path.name, stream, Settings.load().file_mb)
     folder = root / str(slot)
     folder.mkdir()
-    render_document(upload.suffix, upload.content, folder, template, template_id=template_id)
+    document, _ = render_document(upload.suffix, upload.content, folder, template, template_id=template_id)
+    if get_template(template_id).export_cli_pdf:
+        optional_preview(document, folder)
 
 
 def convert_directory(files, output, template, workers, template_id=DEFAULT_TEMPLATE_ID):
@@ -60,7 +62,7 @@ def convert_directory(files, output, template, workers, template_id=DEFAULT_TEMP
                 target = documents / batch_member_name(slot, document.name, used)
                 target.parent.mkdir(exist_ok=True)
                 document.rename(target)
-                if get_template(template_id).evidence_mapper:
+                if document.with_suffix(".pdf").is_file():
                     document.with_suffix(".pdf").rename(target.with_suffix(".pdf"))
         if not any(documents.iterdir()):
             raise BatchError("No resumes were converted.")

@@ -35,7 +35,10 @@ in education. Exclude school-level qualifications throughout. Copy professional 
 verbatim into achievements. Extract an explicitly stated total experience into total_experience.
 Keep email and mobile details exclusively in the contact fields. Merge Technical Skills,
 Key Skills, Core Competencies, Professional Skills, Tools & Technologies, Methodologies, Areas of Expertise,
-Primary Skills, Methods and Tools, and project environments into technical_skills. Use industry-standard
+Primary Skills, Methods and Tools, and project environments into technical_skills. Read the entire resume,
+including summaries, job duties, education, sidebars and table cells. Identify named technologies and
+technical methods in prose even without a skills heading. Merge split lists and differently named
+categories. Preserve project-specific environments in their projects as well. Use industry-standard
 categories such as Programming Languages, Databases, Cloud & DevOps and Methodologies & Frameworks.
 Keep individual tools, skills and methodologies only, deduplicated across categories. Exclude soft skills,
 boilerplate and narrative sentences. Preserve product qualifications such as AWS (EC2, S3).
@@ -60,7 +63,12 @@ Output a bare JSON object, without Markdown fences or commentary. Include exactl
 full_name, private_names, email, phone, profile_summary, technical_skills, certifications, education, achievements, total_experience,
 projects, missing_sections, confidence_score. Return technical_skills as a list of {category, items}
 records. Each project has organization_name, project_title, descriptive_title, role, duration, description,
-responsibilities. Use arrays of strings for private_names, profile_summary, education, achievements, certifications,
+responsibilities, client, employer, location, domain, environment, contribution_groups.
+Copy client and employer separately only when attributable to the engagement. Copy the stated project
+location, business domain and environment verbatim. Use empty strings for absent metadata.
+Keep all contribution bullets in responsibilities. Also record explicitly titled subsets in
+contribution_groups as {heading, items}, using the identical bullets and source order. Otherwise use [].
+Use arrays of strings for private_names, profile_summary, education, achievements, certifications,
 responsibilities, items and missing_sections."""
 
 
@@ -136,6 +144,7 @@ def _repair_pdf_bullet_wraps(text: str) -> str:
             continue
         heading = re.sub(r"[^a-z]", "", line.casefold())
         if (current_bullet is not None and heading not in _PDF_HEADINGS and not _PDF_LABEL.match(line)
+                and not _SKILL_SECTION.fullmatch(line.rstrip(":")) and not _SKILL_CATEGORY.fullmatch(line.rstrip(":"))
                 and not re.match(r"^[\w &/()-]{1,40}\s*:|^.{1,100}\bexperience\s*:", line, re.I)):
             lines[current_bullet] += " " + line
             continue
@@ -407,51 +416,101 @@ def project_blocks(projects, text):
 
 
 _SKILL_SECTION = re.compile(
-    r"^(technical skills|key skills|core competencies|tools (?:&|and) technologies|"
-    r"methodologies|areas of expertise|primary skills|professional skills|"
-    r"(?:methods|methodologies) (?:&|and) tools|environment|tools|methods)"
-    r"\s*(?:[:|]\s*(.*))?$", re.I
+    r"(?:(?:technical|technology|key|core|primary|secondary|professional|relevant|IT)\s+)*"
+    r"(?:skills?(?: sets?)?|competenc(?:y|ies)|expertise|proficienc(?:y|ies)|toolkit|toolbox)"
+    r"(?:\s+(?:and|&)\s+(?:tools|technologies))?"
+    r"|areas? of expertise|(?:tech(?:nology)?|technical) stacks?|technical proficiencies"
+    r"|(?:tools|methods|methodologies|technologies)\s*(?:&|and|/)\s*(?:tools|technologies|methods)",
+    re.I,
+)
+_SKILL_CATEGORY = re.compile(
+    r"(?:(?:programming|query|scripting) languages?|(?:cloud|data|cloud & data) platforms?|"
+    r"databases?(?: & storage)?|frameworks?(?: & libraries)?|libraries|operating systems?|"
+    r"(?:developer |development |testing |automation |devops |build )?tools(?: used)?|"
+    r"cloud(?: & devops)?|devops|ci/cd|data integration|etl(?: & data integration)?|"
+    r"testing & quality|methodologies(?: & frameworks)?|methods|technologies|(?:project )?environment)",
+    re.I,
+)
+_SKILL_BOUNDARY = re.compile(
+    r"(?:.*\b(?:experience|projects?|education|qualifications?|certifications?|employment|"
+    r"responsibilities|summary|achievements?|awards?|interests|hobbies|publications)|"
+    r"project(?:\s*#?\d+| (?:details|name|title|description|overview|duration))?|"
+    r"role|client|organi[sz]ation|company|employer|duration|location|domain|languages known|"
+    r"spoken languages|soft skills|interpersonal skills|contact(?: details)?)",
+    re.I,
 )
 
 
 def recover_skill_lists(skills: dict[str, list[str]], markdown: str) -> None:
-    """Supplement model categorization with short, explicitly labelled source lists."""
+    """Recover explicit lists across sections and table cells, preserving model categories."""
     seen = {item.casefold() for items in skills.values() for value in items for item in split_skills(value)}
-    section = ""
-    for line in markdown.splitlines():
-        line = line.strip().strip("|").strip()
-        if not line:
-            continue
-        content = line.strip("#* ").strip()
-        heading = _SKILL_SECTION.fullmatch(content)
-        if heading:
-            section = heading[1].casefold()
-            content = (heading[2] or "").strip()
-            if not content:
-                continue
-        elif not section:
-            continue
-        elif line.startswith("#") or ":" in content or "|" in content:
-            section = ""
-            continue
-        elif not (line.startswith(("- ", "* ", "• ")) or "," in content or ";" in content):
-            section = ""
-            continue
-        content = content.removeprefix("- ").removeprefix("• ").strip()
+    categories = {key.casefold(): key for key in skills}
+    active = ""
+    skill_block = False
+    columns = []
+
+    def add(category, content):
         items = list(split_skills(content))
-        if (not items or any(len(item.split()) > 6 or item.endswith((".", ":")) for item in items)
-                or "|" in content):
-            section = ""
-            continue
-        category = ("Methodologies & Frameworks" if section in {"methods", "methodologies"}
-                    else "Tools & Technologies" if section in {"environment", "tools", "tools & technologies"}
-                    else "Technical Skills")
+        if not items or any(len(v.split()) > 6 or v.endswith((".", ":")) for v in items):
+            return
+        category = categories.setdefault(category.casefold(), category)
         for item in items:
             if item.casefold() not in seen:
                 skills.setdefault(category, []).append(item)
                 seen.add(item.casefold())
-        if heading and heading[2]:
-            section = ""
+
+    for raw in re.split(r"\n|[;|]\s*(?=[\w &/+-]{2,40}:)", markdown):
+        line = raw.strip().strip("| ").replace("**", "").strip("# ").strip()
+        line = re.sub(r"^(?:[-*•▪●]\s+)", "", line)
+        if not line or re.fullmatch(r"[ |:-]+", line):
+            continue
+        cells = [v.strip() for v in line.split("|")]
+        if len(cells) > 1 and cells[0].casefold() in {"category", "skill category", "skill area"}:
+            active = "Technical Skills"
+            skill_block = True
+            columns = []
+            continue
+        if len(cells) > 1 and all(_SKILL_CATEGORY.fullmatch(v) for v in cells):
+            columns = cells
+            continue
+        if columns and len(cells) == len(columns) and not _SKILL_CATEGORY.fullmatch(cells[0]):
+            for category, value in zip(columns, cells):
+                add(category, value)
+            continue
+        columns = []
+        parts = re.split(r"\s*(?::|\||\s[-–—]\s)\s*", line, maxsplit=1)
+        label = parts[0].strip()
+        value = parts[1].strip() if len(parts) == 2 else ""
+        if _SKILL_SECTION.fullmatch(label):
+            active = "Technical Skills"
+            skill_block = not value
+        elif _SKILL_CATEGORY.fullmatch(label):
+            active = ({"methods": "Methodologies & Frameworks", "methodologies": "Methodologies & Frameworks",
+                       "tools": "Tools & Technologies", "environment": "Tools & Technologies",
+                       "project environment": "Tools & Technologies"}.get(label.casefold(), label))
+        elif _SKILL_BOUNDARY.fullmatch(label):
+            active = ""
+            skill_block = False
+            continue
+        elif skill_block and len(parts) == 2 and re.fullmatch(r"[\w &/+-]{1,45}", label):
+            active = label
+        elif active and len(parts) == 1:
+            # Accept a single technology under a heading, including a one-item column.
+            if len(line.split()) <= 3 or any(c in line for c in ",;") or raw.lstrip().startswith(("-", "*", "•")):
+                add(active, line)
+                continue
+            active = ""
+            skill_block = False
+            continue
+        else:
+            active = ""
+            skill_block = False
+            continue
+        if value:
+            add(active, value.replace("|", ","))
+            # An inline field outside a block does not introduce subsequent prose.
+            if not skill_block:
+                active = ""
 
 
 def overview_evidence(block: str) -> str:
@@ -595,6 +654,18 @@ def recover_project_metadata(resume, source):
     timelines = list(zip(*(project_timelines(resume.projects, text) for text in (source.pdf_text, source.text))))
     for index, project in enumerate(resume.projects):
         titles, durations = set(), {}
+        # Read each field only from a block matched to this engagement.
+        for field, label in (
+            ("client", r"(?:client|customer)(?: name)?"),
+            ("employer", r"(?:employer|company|organi[sz]ation)(?: name)?"),
+            ("location", r"(?:project )?location"), ("domain", r"(?:business )?domain|industry"),
+            ("environment", r"(?:project )?environment|tech(?:nology)? stack"),
+        ):
+            values = {value.strip() for reading in readings for value in re.findall(
+                rf"(?:^|\|)[ \t]*(?:{label})[ \t]*[:|][ \t]*([^|\n]+)", reading[index], re.M | re.I)
+                if value.strip()}
+            if len(values) == 1:
+                setattr(project, field, values.pop())
         for blocks in readings:
             # Recover only header metadata. Later dates can describe another assignment.
             lines = blocks[index].splitlines()
@@ -661,6 +732,7 @@ def parse_gateway_resume(content: str, source: SourceDocument) -> CoforgeResumeS
         group = SkillCategory.model_validate(entry)
         skills.setdefault(group.category, []).extend(group.items)
     recover_skill_lists(skills, source.text)
+    recover_skill_lists(skills, source.pdf_text)
     raw["technical_skills"] = skills
     # Some gateway models encode an absent or single experience phrase as a list.
     # Multiple distinct claims still require validation and structured re-extraction.
@@ -670,7 +742,10 @@ def parse_gateway_resume(content: str, source: SourceDocument) -> CoforgeResumeS
     elif isinstance(experience, list) and len(experience) == 1 and isinstance(experience[0], str):
         raw["total_experience"] = experience[0]
     resume = CoforgeResumeSchema.model_validate(raw)
-    if any(set(ProjectBlock.model_fields) - project.model_fields_set for project in resume.projects):
+    # Older gateway responses used the original seven project fields.
+    required_project = {"organization_name", "project_title", "descriptive_title", "role",
+                        "duration", "description", "responsibilities"}
+    if any(required_project - project.model_fields_set for project in resume.projects):
         raise GatewayOutputError("Incomplete project JSON from Coforge AI Studio.")
     return resume
 
