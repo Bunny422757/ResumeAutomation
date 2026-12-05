@@ -56,7 +56,9 @@ projects, missing_sections, confidence_score. Return technical_skills as a list 
 records. Each project has organization_name, project_title, descriptive_title, role, duration, description,
 responsibilities, client, employer, location, domain, environment, contribution_groups.
 Copy client and employer separately only when attributable to the engagement. Copy the stated project
-location, business domain and environment verbatim. Use empty strings for absent metadata.
+location, business domain and environment verbatim. Copy domain from one explicit statement for
+that project. Never assemble a domain from keywords scattered through its duties or description.
+Keep those sentences in their original fields. Use empty strings for absent metadata.
 For each project, collect all work described in duties, responsibilities, tasks, deliverables,
 contributions and other work subsections into responsibilities. Copy the actual work items in source
 order, once each, omitting heading labels. Return an empty contribution_groups array.

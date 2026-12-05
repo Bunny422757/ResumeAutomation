@@ -211,6 +211,37 @@ class BatchTests(unittest.TestCase):
         self.assertFalse(result["files"][1]["preview"])
         self.assertTrue(result["files"][2]["preview"])
 
+    def test_timed_out_extraction_recovers_from_source_before_the_next_slot(self):
+        content = b"Test Candidate\nProject 1: Atlas\nRole: Analyst\nResponsibilities:\n- Checked reports."
+        files = [Upload("resume.txt", ".txt", content)] * 2
+        batch = self.store.submit("owner", "recover", files, template_id="template2")
+        runs = []
+
+        def launch(command, **kwargs):
+            _, lease, slot = command[-3:]
+            local = "--source-only" in command
+            runs.append((slot, local))
+            child = Mock(pid=12345)
+            if slot == "1" and not local:
+                child.wait.side_effect = [subprocess.TimeoutExpired(command, 1), 0]
+            else:
+                folder = self.settings.directory / "work" / batch / lease
+                process_slot(self.store, batch, lease, int(slot), folder, source_only=local)
+                child.wait.return_value = 0
+            return child
+
+        with patch("subprocess.Popen", side_effect=launch), patch("subprocess.run"), patch(
+            "resume_automation.studio.worker.os.killpg", create=True
+        ), patch("resume_automation.studio.conversion.optional_preview", return_value=None), patch(
+            "resume_automation.studio.conversion.extract_source", side_effect=ValueError("Invalid structured response")
+        ):
+            self.assertTrue(run_once(self.store))
+        self.assertEqual(runs, [("1", False), ("1", True), ("2", False)])
+        self.assertEqual(self.store.status(batch, "owner")["completed"], 2)
+        for slot in (1, 2):
+            _, data = self.store.artifact(batch, "owner", slot, preview=False)
+            self.assertIn("Checked reports.", [p.text for p in Document(BytesIO(data)).paragraphs])
+
     def test_existing_database_is_migrated_with_old_downloads_intact(self):
         batch = self.store.submit("owner", "test", self.uploads[:1])
         _, lease = self.store.claim()
@@ -230,6 +261,20 @@ class BatchTests(unittest.TestCase):
             self.store.interrupted(batch, lease)
         self.assertIsNone(self.store.claim())
         self.assertEqual(self.store.status(batch, "a")["state"], "failed")
+
+    def test_repeated_interruptions_of_one_file_preserve_later_queue_slots(self):
+        batch = self.store.submit("a", "crashes", self.uploads[:3])
+        for _ in range(3):
+            _, lease = self.store.claim()
+            self.store.renew(batch, lease, 1)
+            self.store.interrupted(batch, lease)
+        _, lease = self.store.claim()
+        self.assertEqual(self.store.pending(batch), [2, 3])
+        for slot in (2, 3):
+            self.store.renew(batch, lease, slot)
+            self.store.save(batch, lease, slot, "output.docx", b"word", None, 0)
+        result = self.store.status(batch, "a")
+        self.assertEqual((result["state"], result["failed"], result["completed"]), ("partial", 1, 2))
 
     def test_multipart_validation_and_cookie_requirement(self):
         self.assertEqual(self.client.post("/api/batches").status_code, 400)

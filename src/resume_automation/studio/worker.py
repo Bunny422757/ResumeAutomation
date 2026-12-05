@@ -16,24 +16,27 @@ from pydantic import ValidationError
 from ..extraction import GatewayOutputError, validation_paths
 from ..template_registry import get_template
 from .config import Settings
-from .conversion import convert
+from .conversion import convert, published_document
 from .store import Store
 from .uploads import BatchError
 
 log = logging.getLogger(__name__)
 
 
-def process_slot(store, batch, lease, slot, folder):
+def process_slot(store, batch, lease, slot, folder, *, source_only=False):
     source = store.source(batch, slot)
     target = folder / str(slot)
-    target.mkdir(parents=True)
+    target.mkdir(parents=True, exist_ok=True)
     try:
         result = convert(source["suffix"], source["source"], target, store.settings.template,
-                         template_id=source["template_id"])
+                         template_id=source["template_id"], source_only=source_only)
     except Exception as exc:
         location = traceback.extract_tb(exc.__traceback__)[-1]
         log.error("Conversion failed batch=%s slot=%s error_type=%s function=%s line=%s",
                   batch, slot, type(exc).__name__, location.name, location.lineno)
+        if not source_only and not isinstance(exc, BatchError):
+            # Let the supervisor recover a published document or launch local extraction.
+            return False
         if isinstance(exc, BatchError):
             message = str(exc)
         elif isinstance(exc, ValidationError):
@@ -46,9 +49,10 @@ def process_slot(store, batch, lease, slot, folder):
         else:
             message = "Conversion could not finish. Check the original file or contact the operator."
         store.fail_slot(batch, lease, slot, message)
-        return
+        return True
     store.save(batch, lease, slot, result.document.name, result.document.read_bytes(),
                result.preview.read_bytes() if result.preview else None, result.warnings)
+    return True
 
 
 def clean_scratch(store):
@@ -70,14 +74,16 @@ def clean_scratch(store):
                 pass
 
 
-def run_slot(store, batch, lease, slot, folder):
+def run_slot(store, batch, lease, slot, folder, *, source_only=False):
+    options = ["--source-only"] if source_only else []
     child = subprocess.Popen(
-        [sys.executable, "-m", "resume_automation.studio.worker", batch, lease, str(slot)],
+        [sys.executable, "-m", "resume_automation.studio.worker", *options, batch, lease, str(slot)],
         start_new_session=os.name != "nt",
         env={**os.environ, "STUDIO_DATA_DIR": str(store.settings.directory)},
     )
     try:
-        if child.wait(timeout=store.settings.timeout) == 0:
+        child.wait(timeout=store.settings.timeout)
+        if slot not in store.pending(batch):
             return
         message = "The conversion worker stopped unexpectedly. Retry this file."
     except subprocess.TimeoutExpired:
@@ -93,9 +99,9 @@ def run_slot(store, batch, lease, slot, folder):
 
     # The renderer atomically publishes this path only after checking the Word cells.
     # A timeout or native crash during preview rendering can still leave a usable DOCX.
-    documents = [p for p in (folder / str(slot)).glob("*.docx") if not p.name.startswith(("~$", ".~lock."))]
-    if len(documents) == 1 and slot in store.pending(batch):
-        document = documents[0]
+    if slot not in store.pending(batch):
+        return
+    if document := published_document(folder / str(slot)):
         pdf = document.with_suffix(".pdf")
         preview = None
         if get_template(store.source(batch, slot)["template_id"]).evidence_mapper:
@@ -104,6 +110,9 @@ def run_slot(store, batch, lease, slot, folder):
                 return
             preview = pdf.read_bytes()
         store.save(batch, lease, slot, document.name, document.read_bytes(), preview, 1)
+    elif not source_only and store.renew(batch, lease, slot):
+        # A crash or slow gateway before publication gets one independent local pass.
+        run_slot(store, batch, lease, slot, folder, source_only=True)
     else:
         store.fail_slot(batch, lease, slot, message)
 
@@ -153,5 +162,7 @@ def serve_worker(settings, stop):
 
 if __name__ == "__main__":
     settings = Settings.load()
-    batch, lease, slot = sys.argv[1:]
-    process_slot(Store(settings), batch, lease, int(slot), settings.directory / "work" / batch / lease)
+    batch, lease, slot = sys.argv[-3:]
+    finished = process_slot(Store(settings), batch, lease, int(slot), settings.directory / "work" / batch / lease,
+                            source_only="--source-only" in sys.argv[1:-3])
+    sys.exit(0 if finished else 1)

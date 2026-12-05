@@ -13,6 +13,7 @@ from langgraph.types import interrupt
 from .coverage import source_coverage
 from .extraction import SourceDocument, extract_source, load_source_with_docling
 from .paths import OUTPUT_DIR
+from .preparation import prepare_resume
 from .schema import CoforgeResumeSchema
 from .template2.flow import corrected_records, mapping_node, publish_pair, review_correction
 from .template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
@@ -31,12 +32,21 @@ class OrchestrationState(TypedDict, total=False):
     reviewed_source_text: str
     overviews_checked: bool
     coverage_issues: list[str]
+    additional_details: list[str]
 
 
-def build_graph(checkpointer=None, template_path=None, output_dir=OUTPUT_DIR, extractor=extract_source):
+def build_graph(checkpointer=None, template_path=None, output_dir=OUTPUT_DIR, extractor=extract_source, *, automatic=False):
     def extraction(state):
         get_template(state.get("template_id", DEFAULT_TEMPLATE_ID))
-        source = load_source_with_docling(Path(state["file_path"]))
+        path = Path(state["file_path"])
+        if automatic:
+            from .studio.sources import load_source
+
+            source = load_source(path.suffix.lower(), path.read_bytes())
+            data, details, warnings = prepare_resume(source, extractor)
+            return {"extracted_data": data.model_dump(), "flagged_issues": warnings, "coverage_issues": [],
+                    "overviews_checked": True, "additional_details": details}
+        source = load_source_with_docling(path)
         return extract_fields(source)
 
     def extract_fields(source):
@@ -51,7 +61,7 @@ def build_graph(checkpointer=None, template_path=None, output_dir=OUTPUT_DIR, ex
         }
 
     def verification(state):
-        return {"validation_passed": not state["flagged_issues"]}
+        return {"validation_passed": (automatic and "additional_details" in state) or not state["flagged_issues"]}
 
     def review(state):
         evidence = {"source_records": state["source_records"]} if state.get("source_records") else {}
@@ -108,7 +118,7 @@ def build_graph(checkpointer=None, template_path=None, output_dir=OUTPUT_DIR, ex
             return publish_pair(template, state["extracted_data"], output_folder)
         data = CoforgeResumeSchema.model_validate(state["extracted_data"])
         master = template_path if selected_id == DEFAULT_TEMPLATE_ID else None
-        document = template.write(data, output_folder, master=master)
+        document = template.write(data, output_folder, master=master, additional_details=state.get("additional_details", ()))
         if template.export_cli_pdf:
             from .studio.conversion import optional_preview
 

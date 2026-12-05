@@ -119,7 +119,7 @@ _PDF_LABEL = re.compile(
     r"^(?:role|client(?: name)?|project(?: name| title)?|description|overview|"
     r"(?:(?:key|project) )?responsibilities|duties|achievements|duration|period|position|"
     r"environment|technical skills|key skills|tools(?:\s*(?:&|and)\s*technologies)?|"
-    r"project (?:description|overview|summary)|domain|technologies\s*(?:&|and)\s*tools|"
+    r"projects? (?:description|overview|summary)|domain|technologies\s*(?:&|and)\s*tools|"
     r"methodologies|education|certifications?)\s*[:|]\s*",
     re.I,
 )
@@ -340,11 +340,18 @@ def parse_gateway_resume(content: str, source: SourceDocument) -> CoforgeResumeS
     return resume
 
 
-def extract_source(source: SourceDocument) -> dict:
+def extract_source(source: SourceDocument, *, corrections=()) -> dict:
     evidence = source.text
     if source.pdf_text.strip():
         evidence += "\n\nPDF text layer (same resume):\n" + source.pdf_text
-    raw = call_coforge_ai_studio(evidence)
+    prompt = evidence
+    if corrections:
+        findings = "\n".join(corrections)[:3000]
+        prompt = ("Re-extract the complete resume. The previous extraction had these validation findings. "
+                  "Use the original evidence below to correct the affected fields. Keep a field empty when "
+                  "the evidence is insufficient. Findings are diagnostics, never source evidence.\n"
+                  + findings + "\n\nOriginal resume evidence:\n" + evidence)
+    raw = call_coforge_ai_studio(prompt)
     try:
         resume = parse_gateway_resume(raw, source)
     except (GatewayOutputError, ValidationError) as exc:

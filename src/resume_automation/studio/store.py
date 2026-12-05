@@ -99,13 +99,14 @@ class Store:
             (batch,),
         ).fetchone()
         if converted + failed < total:
-            return
+            return False
         state = "complete" if not failed else "partial" if converted else "failed"
         db.execute(
             "UPDATE batches SET state=?,error=?,expires=?,lease=NULL,lease_until=NULL WHERE id=?",
             (state, "No resumes were converted." if not converted else None,
              time.time() + self.settings.retention_hours * 3600, batch),
         )
+        return True
 
     def _fail_pending(self, db, batch, message):
         db.execute(
@@ -119,7 +120,7 @@ class Store:
             now = time.time()
             db.execute("DELETE FROM batches WHERE expires <= ?", (now,))
             row = db.execute(
-                """SELECT id,attempts FROM batches
+                """SELECT id,attempts,active_slot FROM batches
                 WHERE state='queued' OR (state='processing' AND lease_until <= ?)
                 ORDER BY created LIMIT 1""",
                 (now,),
@@ -128,8 +129,17 @@ class Store:
                 return None
             batch = row["id"]
             if row["attempts"] >= 3:
-                self._fail_pending(db, batch, "Processing was interrupted repeatedly. Please retry this file.")
-                return None
+                if row["active_slot"] is not None:
+                    db.execute(
+                        "UPDATE files SET source=NULL,error=? WHERE batch=? AND slot=? AND error IS NULL AND document IS NULL",
+                        ("Processing this file was interrupted repeatedly.", batch, row["active_slot"]),
+                    )
+                    db.execute("UPDATE batches SET attempts=0 WHERE id=?", (batch,))
+                    if self._finish_if_ready(db, batch):
+                        return None
+                else:
+                    self._fail_pending(db, batch, "Processing was interrupted repeatedly. Please retry this file.")
+                    return None
             lease = uuid4().hex
             db.execute(
                 """UPDATE batches SET state='processing',active_slot=NULL,lease=?,lease_until=?,attempts=attempts+1,expires=NULL
@@ -170,6 +180,7 @@ class Store:
                           WHERE batch=? AND slot=? AND document IS NULL AND error IS NULL""",
                 (filename, document, preview, warnings, batch, slot),
             )
+            db.execute("UPDATE batches SET attempts=0,active_slot=NULL WHERE id=?", (batch,))
             self._finish_if_ready(db, batch)
 
     def fail_slot(self, batch, lease, slot, message):
@@ -179,6 +190,7 @@ class Store:
                     "UPDATE files SET source=NULL,error=? WHERE batch=? AND slot=? AND document IS NULL AND error IS NULL",
                     (message, batch, slot),
                 )
+                db.execute("UPDATE batches SET attempts=0,active_slot=NULL WHERE id=?", (batch,))
                 self._finish_if_ready(db, batch)
 
     def interrupted(self, batch, lease):

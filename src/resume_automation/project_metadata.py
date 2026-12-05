@@ -5,7 +5,6 @@ import re
 from .overviews import NUMBERED_PROJECT, RESPONSIBILITIES, SECTION_END, Section, match_sections, sections
 from .presentation import DATE_RANGE, display_duration
 
-
 _PROJECT_LABEL = re.compile(r"^(?:project(?: name| title)?|name of the project)\s*[:|]\s*([^|]+)", re.I)
 
 
@@ -175,7 +174,7 @@ def overview_evidence(block: str) -> str:
     in_responsibilities = False
     for line in block.splitlines():
         content = line.strip("|* ")
-        if re.match(r"^(?:project\s+)?(?:overview|summary|description)\b", content, re.I):
+        if re.match(r"^(?:projects?\s+)?(?:overview|summary|description)\b", content, re.I):
             in_responsibilities = False
         elif re.fullmatch(RESPONSIBILITIES, content.partition(":")[0].strip(), re.I) or re.match(
             r"^(?:responsibility|achievements)\b", content, re.I

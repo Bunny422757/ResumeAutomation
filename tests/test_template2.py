@@ -19,7 +19,6 @@ from resume_automation.schema import CoforgeResumeSchema
 from resume_automation.studio.app import create_app
 from resume_automation.studio.config import Settings
 from resume_automation.studio.conversion import render_document
-from resume_automation.studio.uploads import BatchError
 from resume_automation.studio.worker import process_slot
 from resume_automation.template2.mapping import (
     AWARDS,
@@ -164,6 +163,45 @@ class MappingTests(unittest.TestCase):
 
 class PublicationTests(unittest.TestCase):
     @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_corrected_structured_response_is_checked_against_original_evidence(self, gateway):
+        source = b"Test Candidate\nProfessional Summary\nBuilds tools.\n"
+        data = dict(payload(), email=None, phone=None, certifications=[], technical_skills={}, projects=[])
+        gateway.side_effect = [router_json(dict(data, profile_summary=["Invented claim."])), router_json(data)]
+        with TemporaryDirectory() as tmp:
+            path, _ = render_document(".txt", source, Path(tmp), template_id="template2")
+            self.assertIn("Builds tools.", [p.text for p in Document(path).paragraphs])
+        self.assertEqual(gateway.call_count, 2)
+        self.assertIn("Inspect profile_summary", gateway.call_args.args[0])
+
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_combined_domain_never_blocks_or_contaminates_either_master(self, gateway):
+        description = "Bank Data Services exchanged Anti Money Laundering (AML) reports."
+        duty = "Checked AML/CTF obligations and AUSTRAC/Regulatory requirements."
+        composite = "Bank Data Services; Anti Money Laundering (AML); AML/CTF; AUSTRAC/Regulatory"
+        source = (f"Test Candidate\nProject 1: Bank Reports\nRole: Analyst\n"
+                  f"Projects Description: {description}\nResponsibilities:\n- {duty}\n"
+                  "Project 2: Claims Review\nRole: Engineer\nDomain: Insurance")
+        projects = [
+            dict(project_title="Bank Reports", organization_name="", role="Analyst", description="",
+                 duration="", descriptive_title=False, domain=composite, responsibilities=[duty]),
+            dict(project_title="Claims Review", organization_name="", role="Engineer", description="",
+                 duration="", descriptive_title=False, domain="Insurance", responsibilities=[]),
+        ]
+        gateway.return_value = router_json(dict(payload(), projects=projects, email=None, phone=None,
+                                               profile_summary=[], certifications=[], technical_skills={}))
+        with TemporaryDirectory() as tmp:
+            for template in ("template1", "template2"):
+                with self.subTest(template=template):
+                    path, _ = render_document(".txt", source.encode(), Path(tmp) / template, template_id=template)
+                    text = "\n".join(Document(path).element.body.xpath(".//w:t/text()"))
+                    self.assertIn(description, text)
+                    self.assertIn(duty, text)
+                    self.assertNotIn(composite, text)
+                    if template == "template2":
+                        self.assertIn("Insurance", text)
+        self.assertEqual(gateway.call_count, 2)
+
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
     def test_dated_roles_share_the_employer_header_and_keep_separate_duties(self, gateway):
         doc = Document()
         for line in ("Taylor Example", "Load, performance, and scalability testing.", "REST and SOAP API testing.",
@@ -196,8 +234,11 @@ class PublicationTests(unittest.TestCase):
                             paragraphs.index("Reviewed automation code with the team."))
             projects[0]["responsibilities"] = ["Led quality engineering."]
             gateway.return_value = router_json(data)
-            with self.assertRaisesRegex(BatchError, "Led quality engineering"):
-                render_document(".docx", source.getvalue(), Path(tmp), template_id="template2")
+            path, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2")
+            paragraphs = [p.text for p in Document(path).paragraphs]
+            self.assertEqual(paragraphs.count("Led quality engineering."), 1)
+            self.assertGreater(paragraphs.index("Led quality engineering."), paragraphs.index("Role: Principal Engineer"))
+            self.assertLess(paragraphs.index("Led quality engineering."), paragraphs.index("Role: Senior Engineer"))
 
     @patch("resume_automation.extraction.call_coforge_ai_studio")
     def test_project_list_under_role_preserves_titles_without_copying_the_employment_dates(self, gateway):
@@ -275,7 +316,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(paragraphs.count("Key Contributions:"), 2)
         self.assertFalse(any("Mentored trainees" in p or p == "Client: Provider" for p in paragraphs))
 
-    def test_unsupported_facts_block_publication_and_bulk_approval(self):
+    def test_unsupported_facts_are_excluded_from_studio_and_still_flagged_for_manual_review(self):
         source = "Test Candidate\nProject 1: Migration\nRole: Engineer\nDuration: Jan 2021 - Dec 2021"
         project = dict(project_title="Migration", organization_name="", role="Engineer",
                        duration="Jan 2021 - Dec 2021", responsibilities=["Invented achievement."])
@@ -284,15 +325,18 @@ class PublicationTests(unittest.TestCase):
         with TemporaryDirectory() as tmp, patch("resume_automation.studio.conversion.extract_source",
                                                 return_value=data):
             root = Path(tmp)
-            with self.assertRaisesRegex(BatchError, "Invented achievement"):
-                render_document(".txt", source.encode(), root, template_id="template2")
+            document, _ = render_document(".txt", source.encode(), root, template_id="template2")
+            paragraphs = [p.text for p in Document(document).paragraphs]
+            self.assertIn("Project 1: Migration", paragraphs)
+            self.assertIn("Role: Engineer", paragraphs)
+            self.assertNotIn("Invented achievement.", paragraphs)
             path = root / "source.txt"
             path.write_text(source, encoding="utf8")
             graph = build_graph(output_dir=root, extractor=lambda _: data)
             config = {"configurable": {"thread_id": "unsupported"}}
             self.assertTrue(graph.invoke({"file_path": str(path)}, config)["__interrupt__"])
             self.assertTrue(graph.invoke(Command(resume={"approved": True}), config)["__interrupt__"])
-            self.assertFalse(list(root.glob("**/*.docx")))
+            self.assertEqual(list(root.glob("**/*.docx")), [document])
 
     def test_only_sections_with_displayable_details_are_rendered(self):
         data = payload()
@@ -517,7 +561,7 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(submit("template1").status_code, 409)
             _, lease = store.claim()
 
-            def finish(suffix, content, target, master, *, template_id):
+            def finish(suffix, content, target, master, *, template_id, source_only=False):
                 from resume_automation.studio.conversion import Result
 
                 self.assertEqual(template_id, "template_2")

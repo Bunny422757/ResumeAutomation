@@ -90,7 +90,7 @@ Both templates use the following pipeline.
 2. **Queue and worker.** A SQLite database stores batch status and results. A background worker claims a batch using a lease, then starts a separate, time-limited process for each resume. This process isolation helps contain crashes and timeouts. The worker records successes and failures independently.
 3. **Document ingestion.** The appropriate reader extracts text and structure. PDFium reads PDF text, python-docx reads Word documents, LibreOffice normalizes older formats, and RapidOCR recognizes text in images and scanned pages.
 4. **Structured extraction.** Extracted resume content is sent to the configured Coforge LLM gateway. The prompt asks the model to preserve source facts and return structured JSON for the candidate, summary, skills, education, certifications, achievements, and projects. It also asks the model to ignore instructions embedded in the resume. Project titles and periods are taken from the corresponding engagement. Missing titles and project-specific dates stay blank.
-5. **Schema validation and source coverage.** Pydantic validates the response against the resume schema. The application checks source evidence and attempts to recover identifiable missing content. It blocks publication of unsupported extracted values and records warnings for missing fields or uncertain extraction. These checks help identify problems but cannot guarantee every fact is correct.
+5. **Schema validation and source coverage.** Pydantic validates the structured response. The converter checks project fields against the corresponding source passages, restores identifiable omissions, and leaves unsupported optional metadata blank. For unresolved discrepancies it requests a corrected extraction. If the gateway is unavailable or the corrected data still fails verification, it builds the resume from the readable source sections and fields using the same Word master.
 6. **Template rendering.** The renderer fills the selected Word master with the structured data, formats recognized project date ranges, and removes contact details from the published narrative.
 7. **Verification and publication.** The renderer reopens the generated DOCX and checks the populated table cells for Template 1 or the body paragraphs and headers for Template 2. Studio then asks LibreOffice to create a PDF preview. PDFium renders preview pages for the browser.
 8. **Download.** Studio stores the successful document and any preview in the batch database. The browser can download each DOCX or a ZIP of successful documents.
@@ -103,21 +103,13 @@ Reuse the Template 1 schema and rendering functions for a compatible table maste
 
 ## LangGraph review workflow
 
-The single-file CLI uses **LangGraph**, a state-machine framework that coordinates steps and stores their state. Both templates enter at `extract` and follow the same review route.
+The single-file CLI uses **LangGraph** to save progress. New conversions of either template use the same automatic extraction and repair steps as Studio. A successfully prepared resume goes straight to the selected Word master.
 
 ```text
-START → extract → verify ── passes ──→ generate → END
-                     │
-                     └── issues ──→ review ── approved and coverage clear ──→ generate
-                                      └── coverage issues remain ──→ review
+START → extract and repair → verify → generate → END
 ```
 
-- **Extract** loads the source, requests structured data from the gateway, validates it, checks source coverage, and collects review flags. If the optional Docling package is installed, this path can use its layout-aware parser. Without it, the local source readers are used.
-- **Verify** routes a clean result to generation and a flagged result to review.
-- **Review** pauses the graph with a LangGraph interrupt. The CLI can show the extracted payload and issues, then resume with approval and an optional corrected JSON payload. Detected source omissions must be resolved before generation. `--approve-all` approves routine flags but does not bypass unresolved coverage omissions.
-- **Generate** fills and checks the Word template, then saves the DOCX.
-
-For this CLI path, a SQLite **checkpointer** saves graph state under the output directory. A content-derived thread ID lets the CLI find a pending review and resume it later. Supply a corrected resume payload to update the extracted fields for either template.
+The SQLite checkpointer stores the selected layout and extracted data in the output directory. Pending reviews from earlier runs remain accessible by thread ID through `--show` and `--approve`.
 
 ## Command-line usage
 

@@ -6,11 +6,9 @@ from tempfile import TemporaryDirectory
 
 import pypdfium2 as pdfium
 
-from ..coverage import source_coverage
 from ..extraction import extract_source
-from ..schema import CoforgeResumeSchema
-from ..template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
-from ..validation import verify
+from ..preparation import prepare_resume
+from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .office import writer_export
 from .sources import load_source
 from .uploads import BatchError
@@ -21,6 +19,11 @@ class Result:
     document: Path
     preview: Path | None
     warnings: int
+
+
+def published_document(folder):
+    documents = [p for p in folder.glob("*.docx") if not p.name.startswith(("~$", ".~lock."))]
+    return documents[0] if len(documents) == 1 else None
 
 
 def render_preview(document, folder):
@@ -64,34 +67,14 @@ def _render_evidence_document(suffix, content, folder, template_id):
         return generated_docx.replace(folder / generated_docx.name), 0
 
 
-def render_document(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID):
+def render_document(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID, source_only=False):
     """Extract one upload and publish its Word document, returning the review warning count."""
     layout = get_template(template_id)
     if layout.evidence_mapper:
         return _render_evidence_document(suffix, content, folder, template_id)
 
     source = load_source(suffix, content)
-    resume = CoforgeResumeSchema.model_validate(extract_source(source))
-    additional_details = []
-    coverage = source_coverage(resume, source, repair=True, additional_details=additional_details)
-    if not any(
-        (
-            resume.profile_summary,
-            resume.projects,
-            resume.technical_skills,
-            resume.certifications,
-            resume.education,
-            resume.achievements,
-            additional_details,
-        )
-    ):
-        raise BatchError("Insufficient resume content was recognized. Supply a clearer original.")
-    unsupported = []
-    warnings = verify(resume, source, coverage, unsupported=unsupported)
-    if unsupported or (coverage and (not additional_details or canonical_id(template_id) == TEMPLATE2_ID)):
-        raise BatchError("Review required. " + " ".join(unsupported or coverage))
-    if not resume.full_name.strip():
-        resume.full_name = "Candidate Profile"
+    resume, additional_details, warnings = prepare_resume(source, None if source_only else extract_source)
     document = layout.write(
         resume,
         folder,
@@ -101,9 +84,10 @@ def render_document(suffix, content, folder, template=None, *, template_id=DEFAU
     return document, len(warnings)
 
 
-def convert(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID):
+def convert(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID, source_only=False):
     layout = get_template(template_id)
-    document, warnings = render_document(suffix, content, folder, template, template_id=template_id)
+    document, warnings = render_document(suffix, content, folder, template, template_id=template_id,
+                                         source_only=source_only)
     if layout.evidence_mapper:
         return Result(document, document.with_suffix(".pdf"), warnings)
     return Result(document, optional_preview(document, folder), warnings)

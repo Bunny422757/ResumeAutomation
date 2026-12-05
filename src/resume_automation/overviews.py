@@ -6,7 +6,7 @@ from docx.table import _Cell
 
 from .presentation import DATE_RANGE, display_duration
 
-_OVERVIEW = re.compile(r"^(?:project\s+)?(?:overview|description|summary)\s*(?:[:|]\s*(.*)|$)", re.I)
+_OVERVIEW = re.compile(r"^(?:projects?\s+)?(?:overview|description|summary)\s*(?:[:|]\s*(.*)|$)", re.I)
 RESPONSIBILITIES = (
     r"(?:(?:my|key|project|primary|main|core)\s+)?"
     r"(?:(?:(?:roles?|duties)\s*(?:&|and)\s*)?responsibilities|duties|contributions?|tasks?|deliverables?)"

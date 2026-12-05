@@ -66,9 +66,14 @@ def listed_items(text, heading):
         yield item
 
 
-def source_coverage(data, source, *, repair=False, additional_details=None):
+def source_coverage(data, source, *, repair=False, additional_details=None, unresolved=None):
     """Repair attributable omissions and optionally retain unassigned evidence for Studio."""
     issues = []
+    def report(issue, *, retained=False):
+        issues.append(issue)
+        if unresolved is not None and not retained:
+            unresolved.append(issue)
+
     def compare_items(label, items, expected):
         expected = list(expected)
         if repair:
@@ -85,7 +90,7 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
                 items.insert(position, value)
                 combined = " ".join(items)
             else:
-                issues.append(f"Missing {label} from source: {value!r}.")
+                report(f"Missing {label} from source: {value!r}.")
 
     degree_heading = r"education(?:al qualifications?)?|academic qualifications?"
     entries = list(listed_items(source.text, degree_heading)) or listed_items(source.pdf_text, degree_heading)
@@ -134,7 +139,7 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
     titles = Counter(normalized(p.project_title) for p in data.projects)
     for title, count in expected_titles.items():
         if titles[title] != count:
-            issues.append(f"Match the {count} source project heading(s) named {title!r}.")
+            report(f"Match the {count} source project heading(s) named {title!r}.")
     for i, (project, record, text_block, pdf_block) in enumerate(
             zip(data.projects, records, text_blocks, pdf_blocks), 1):
         block = text_block or pdf_block
@@ -157,7 +162,8 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
                     if field == "project_title":
                         project.descriptive_title = False
                 elif values:
-                    issues.append(f"Project {i} missing source {field}: {sorted(values)!r}.")
+                    report(f"Project {i} missing source {field}: {sorted(values)!r}.",
+                           retained=additional_details is not None)
                     if additional_details is not None:
                         additional_details.extend(f"{field.replace('_', ' ').capitalize()}: {v}" for v in sorted(values))
         named_block = next((b for b in (pdf_block, text_block)
@@ -175,7 +181,8 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
         if duties and record not in records and not any(
                 all(normalized(d) in normalized(" ".join(p.responsibilities)) for d in duties)
                 for p in data.projects):
-            issues.append(f"Match source responsibilities to a project: {duties[0]!r}.")
+            report(f"Match source responsibilities to a project: {duties[0]!r}.",
+                   retained=additional_details is not None)
             if additional_details is not None:
                 additional_details.extend(d for d in duties if not any(
                     f" {normalized(d)} " in f" {existing} " for existing in project_duties))
@@ -190,7 +197,7 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
         counts = Counter()
         for record in reading:
             if record.overview and (native_table or re.search(
-                r"(?im)^#*\s*(?:project\s+(?:description|overview|summary)|overview|description)\s*[:|\n]?",
+                r"(?im)^#*\s*(?:projects?\s+(?:description|overview|summary)|overview|description)\s*[:|\n]?",
                 record.text
             )):
                 key = normalized(record.overview)
@@ -201,7 +208,8 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
     for value, count in required.items():
         missing = count - sum(f" {value} " in f" {description} " for description in descriptions)
         if missing > 0:
-            issues.append(f"Match source overview to a project: {value!r} ({missing} missing).")
+            report(f"Match source overview to a project: {value!r} ({missing} missing).",
+                   retained=additional_details is not None and missing == count and count == 1)
             if additional_details is not None and missing == count:
                 additional_details.append(originals[value])
     if additional_details is not None:

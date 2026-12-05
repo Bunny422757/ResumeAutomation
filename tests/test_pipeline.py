@@ -17,7 +17,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from lxml import etree
 
-from resume_automation.cli import discover, main, process
+from resume_automation.cli import _source_digest, discover, main, process
 from resume_automation.coverage import source_coverage
 from resume_automation.extraction import SourceDocument, extract_source, load_source_with_docling
 from resume_automation.overviews import sections
@@ -120,10 +120,11 @@ class PipelineTests(unittest.TestCase):
 
     @patch("resume_automation.extraction.call_coforge_ai_studio")
     def test_cli_single_document_goes_to_default_output(self, gateway):
+        self.data["confidence_score"] = 0.82
         gateway.return_value = router_json(self.data)
         target = self.folder / "output"
         with patch("resume_automation.cli.OUTPUT_DIR", target), patch.object(
-                sys, "argv", ["batch_run.py", "--inputs", str(self.source), "--approve-all"]
+                sys, "argv", ["batch_run.py", "--inputs", str(self.source)]
         ), redirect_stdout(StringIO()):
             self.assertEqual(main(), 0)
         generated, = target.glob("*/Test Candidate - Engineer.docx")
@@ -555,7 +556,10 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(main(), 0)
                 return stream.getvalue().strip()
 
-        thread = run().split("Review ")[1]
+        # Saved manual-review checkpoints remain accessible after unattended conversion became the default.
+        output.mkdir()
+        with SqliteSaver.from_conn_string(str(output / "checkpoints.sqlite")) as saver:
+            thread = process(build_graph(saver, MASTER, output), self.source).split("Review ")[1]
         pending = json.loads(run("--show", thread))
         self.assertTrue(any("confidence" in issue for issue in pending["issues"]))
         self.assertEqual(pending["payload"], CoforgeResumeSchema.model_validate(self.data).model_dump())
@@ -695,7 +699,7 @@ class PipelineTests(unittest.TestCase):
         extractor = Mock(return_value=self.data)
         graph = build_graph(template_path=MASTER, output_dir=self.folder, extractor=extractor)
         status = process(graph, self.source, True)
-        key = sha256(b"coforge-v9\0" + self.source.read_bytes()).hexdigest()
+        key = _source_digest(self.source)
         config = {"configurable": {"thread_id": key}}
         graph.update_state(config, {"overviews_checked": False}, as_node="generate")
         self.assertEqual(process(graph, self.source, True), status)

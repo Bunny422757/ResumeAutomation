@@ -9,16 +9,17 @@ from uuid import uuid4
 
 from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .config import Settings
-from .conversion import optional_preview, render_document
+from .conversion import optional_preview, published_document, render_document
 from .uploads import BatchError, batch_member_name, read_upload, require_batch_size
 
 
-def _convert_file(path, slot, root, template, template_id=DEFAULT_TEMPLATE_ID):
+def _convert_file(path, slot, root, template, template_id=DEFAULT_TEMPLATE_ID, *, source_only=False):
     with path.open("rb") as stream:
         upload = read_upload(path.name, stream, Settings.load().file_mb)
     folder = root / str(slot)
-    folder.mkdir()
-    document, _ = render_document(upload.suffix, upload.content, folder, template, template_id=template_id)
+    folder.mkdir(exist_ok=True)
+    document, _ = render_document(upload.suffix, upload.content, folder, template,
+                                  template_id=template_id, source_only=source_only)
     if get_template(template_id).export_cli_pdf:
         optional_preview(document, folder)
 
@@ -37,28 +38,30 @@ def convert_directory(files, output, template, workers, template_id=DEFAULT_TEMP
 
         def run(item):
             slot, path = item
-            try:
-                result = subprocess.run(
-                    [sys.executable, "-m", "resume_automation.studio.directory",
-                     str(path), str(slot), str(root), str(template), template_id],
-                    capture_output=True, timeout=timeout, check=False,
-                )
-            except subprocess.TimeoutExpired:
-                return f"Resume {slot} ({path.name}) exceeded the time limit."
-            except OSError:
-                return f"Could not start conversion for resume {slot} ({path.name})."
-            if result.returncode:
-                detail = result.stdout.decode("utf-8", errors="replace").strip().splitlines()
-                return f"Resume {slot} ({path.name}): {detail[-1] if detail else 'The conversion worker stopped.'}"
-            return None
+            command = [sys.executable, "-m", "resume_automation.studio.directory",
+                       str(path), str(slot), str(root), str(template), template_id]
+            for options in ([], ["--source-only"]):
+                try:
+                    result = subprocess.run(command + options, capture_output=True, timeout=timeout, check=False)
+                except subprocess.TimeoutExpired:
+                    reason = "Exceeded the time limit."
+                except OSError:
+                    reason = "Could not start conversion."
+                else:
+                    detail = result.stdout.decode("utf-8", errors="replace").strip().splitlines()
+                    reason = detail[-1] if detail else "The conversion worker stopped."
+                    if result.returncode == 2:  # Unreadable or invalid input.
+                        break
+                if document := published_document(root / str(slot)):
+                    return document, None
+            return None, f"Resume {slot} ({path.name}): {reason}"
 
         used = set()
         with ThreadPoolExecutor(max_workers=min(workers, len(files))) as pool:
-            for slot, error in enumerate(pool.map(run, enumerate(files, 1)), 1):
+            for slot, (document, error) in enumerate(pool.map(run, enumerate(files, 1)), 1):
                 if error:
                     print(error, file=sys.stderr)
                     continue
-                document, = (root / str(slot)).glob("*.docx")
                 target = documents / batch_member_name(slot, document.name, used)
                 target.parent.mkdir(exist_ok=True)
                 document.rename(target)
@@ -74,8 +77,9 @@ def convert_directory(files, output, template, workers, template_id=DEFAULT_TEMP
 if __name__ == "__main__":
     path, slot, root, template, *selection = sys.argv[1:]
     try:
-        _convert_file(Path(path), int(slot), Path(root), Path(template), *selection)
+        _convert_file(Path(path), int(slot), Path(root), Path(template),
+                      *[s for s in selection if s != "--source-only"], source_only="--source-only" in selection)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, BatchError) else f"Conversion failed ({type(exc).__name__})."
         sys.stdout.buffer.write(reason.encode("utf-8"))
-        sys.exit(1)
+        sys.exit(2 if isinstance(exc, BatchError) else 1)

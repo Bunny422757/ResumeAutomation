@@ -10,7 +10,7 @@ from .schema import CoforgeResumeSchema
 from .skill_lists import source_skill
 
 
-def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None):
+def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None, repair_metadata=False):
     issues = list(source.warnings) + (source_coverage(data, source) if coverage is None else coverage)
     if data.confidence_score < 0.90:
         issues.append(f"Low extraction confidence ({data.confidence_score}).")
@@ -23,15 +23,18 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
 
     text = quote_text(source.text) + "\n" + quote_text(source.pdf_text)
 
+    def matches(value, evidence, flags=re.I):
+        quote = quote_text(value)
+        return bool(quote and re.search(r"(?<!\w)" + re.escape(quote) + r"(?!\w)", evidence, flags))
+
     def check(label, values, evidence=text, *, flags=re.I):
         if not values:
             issues.append(f"Missing {label}.")
         for value in values:
-            quote = quote_text(value)
-            if not quote or not re.search(r"(?<!\w)" + re.escape(quote) + r"(?!\w)", evidence, flags):
+            if not matches(value, evidence, flags):
                 issue = f"Inspect {label}: {value!r}."
                 issues.append(issue)
-                if unsupported is not None and quote:
+                if unsupported is not None and value.strip():
                     unsupported.append(issue)
 
     check("candidate name", [data.full_name])
@@ -96,6 +99,12 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
         check(f"{label} responsibilities", project.responsibilities, evidence)
         for field in ("client", "employer", "location", "domain", "environment"):
             if value := getattr(project, field):
+                if repair_metadata and not matches(value, evidence):
+                    # Explicit source labels were recovered during extraction. An optional
+                    # assertion still lacking evidence can be left empty in either master.
+                    setattr(project, field, "")
+                    issues.append(f"Omitted unverified {label} {field}.")
+                    continue
                 check(f"{label} {field}", [value], evidence)
         for group in project.contribution_groups:
             check(f"{label} contribution group", [group.heading, *group.items], evidence)
