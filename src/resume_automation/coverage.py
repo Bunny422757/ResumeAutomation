@@ -2,7 +2,8 @@
 import re
 from collections import Counter
 
-from .overviews import RESPONSIBILITIES, sections
+from .overviews import NUMBERED_PROJECT, RESPONSIBILITIES, sections
+from .presentation import project_date_key
 from .project_metadata import overview_records, project_blocks
 from .schema import CoforgeResumeSchema, school_qualification
 from .skill_lists import recover_skill_lists
@@ -116,6 +117,14 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
     records = overview_records(data.projects, source)
     text_blocks = list(project_blocks(data.projects, source.text))
     pdf_blocks = list(project_blocks(data.projects, source.pdf_text))
+    expected_titles = Counter()
+    for reading in (source.text, source.pdf_text):
+        expected_titles |= Counter(normalized(m[1]) for line in reading.splitlines()
+                                   if (m := NUMBERED_PROJECT.match(line.replace("**", "").strip("#| "))))
+    titles = Counter(normalized(p.project_title) for p in data.projects)
+    for title, count in expected_titles.items():
+        if titles[title] != count:
+            issues.append(f"Match the {count} source project heading(s) named {title!r}.")
     for i, (project, record, text_block, pdf_block) in enumerate(
             zip(data.projects, records, text_blocks, pdf_blocks), 1):
         block = text_block or pdf_block
@@ -141,7 +150,11 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
                     issues.append(f"Project {i} missing source {field}: {sorted(values)!r}.")
                     if additional_details is not None:
                         additional_details.extend(f"{field.replace('_', ' ').capitalize()}: {v}" for v in sorted(values))
-        duties = list(listed_items(record.text, RESPONSIBILITIES)) if record else []
+        named_block = next((b for b in (pdf_block, text_block) if NUMBERED_PROJECT.match(b)), "")
+        duties = list(listed_items(named_block or (record.text if record else ""), RESPONSIBILITIES))
+        if repair and named_block and duties:
+            project.responsibilities[:] = duties
+            project.contribution_groups.clear()
         compare_items(f"project {i} responsibility", project.responsibilities,
                       duties or listed_items(block, RESPONSIBILITIES))
 
@@ -185,4 +198,9 @@ def source_coverage(data, source, *, repair=False, additional_details=None):
         for detail in additional_details:
             unique.setdefault(normalized(detail), detail)
         additional_details[:] = unique.values()
+    if repair and not issues:
+        if expected_titles and titles == expected_titles:
+            positions = {title: i for i, title in enumerate(expected_titles)}
+            data.projects.sort(key=lambda project: positions[normalized(project.project_title)])
+        data.projects.sort(key=lambda project: project_date_key(project.duration), reverse=True)
     return issues

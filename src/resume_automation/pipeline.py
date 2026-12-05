@@ -42,9 +42,10 @@ def build_graph(checkpointer=None, template_path=None, output_dir=OUTPUT_DIR, ex
     def extract_fields(source):
         data = CoforgeResumeSchema.model_validate(extractor(source))
         coverage = source_coverage(data, source, repair=True)
+        issues = verify(data, source, coverage, unsupported=coverage)
         return {
             "extracted_data": data.model_dump(),
-            "flagged_issues": verify(data, source, coverage),
+            "flagged_issues": issues,
             "coverage_issues": coverage,
             "overviews_checked": True,
         }
@@ -81,14 +82,13 @@ def build_graph(checkpointer=None, template_path=None, output_dir=OUTPUT_DIR, ex
         reviewed = CoforgeResumeSchema.model_validate(
             decision.get("corrected_payload", state["extracted_data"])
         )
-        coverage = state.get("coverage_issues", [])
-        if "corrected_payload" in decision or "coverage_issues" not in state:
-            source = (
-                SourceDocument(state["reviewed_source_text"], [])
-                if state.get("reviewed_source_text")
-                else load_source_with_docling(Path(state["file_path"]))
-            )
-            coverage = source_coverage(reviewed, source)
+        source = (
+            SourceDocument(state["reviewed_source_text"], [])
+            if state.get("reviewed_source_text")
+            else load_source_with_docling(Path(state["file_path"]))
+        )
+        coverage = source_coverage(reviewed, source)
+        verify(reviewed, source, coverage, unsupported=coverage)
         return {
             "extracted_data": reviewed.model_dump(),
             "validation_passed": not coverage,
@@ -98,7 +98,7 @@ def build_graph(checkpointer=None, template_path=None, output_dir=OUTPUT_DIR, ex
 
     def generate(state, config):
         if state.get("coverage_issues"):
-            raise ValueError("Resolve the reported source omissions before generating the document.")
+            raise ValueError("Resolve the reported source discrepancies before generating the document.")
         selected_id = canonical_id(state.get("template_id", DEFAULT_TEMPLATE_ID))
         template = get_template(selected_id)
         thread_id = config["configurable"]["thread_id"]

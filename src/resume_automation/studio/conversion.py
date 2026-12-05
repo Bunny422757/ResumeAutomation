@@ -9,7 +9,7 @@ import pypdfium2 as pdfium
 from ..coverage import source_coverage
 from ..extraction import extract_source
 from ..schema import CoforgeResumeSchema
-from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
+from ..template_registry import DEFAULT_TEMPLATE_ID, TEMPLATE2_ID, canonical_id, get_template
 from ..validation import verify
 from .office import writer_export
 from .sources import load_source
@@ -86,7 +86,10 @@ def render_document(suffix, content, folder, template=None, *, template_id=DEFAU
         )
     ):
         raise BatchError("Insufficient resume content was recognized. Supply a clearer original.")
-    warnings = verify(resume, source, coverage)
+    unsupported = []
+    warnings = verify(resume, source, coverage, unsupported=unsupported)
+    if unsupported or (coverage and (not additional_details or canonical_id(template_id) == TEMPLATE2_ID)):
+        raise BatchError("Review required. " + " ".join(unsupported or coverage))
     if not resume.full_name.strip():
         resume.full_name = "Candidate Profile"
     document = layout.write(

@@ -52,9 +52,9 @@ _thread_locks = [Lock() for _ in range(64)]
 
 
 def _source_digest(path: Path, template_id=DEFAULT_TEMPLATE_ID) -> str:
-    digest = sha256(b"coforge-v7\0")
+    digest = sha256(b"coforge-v8\0")
     if template_id == TEMPLATE2_ID:
-        digest = sha256(b"coforge-universal-v3\0")
+        digest = sha256(b"coforge-universal-v4\0")
     elif template_id != DEFAULT_TEMPLATE_ID:
         # Domain-separate new layouts from every legacy v7 source digest.
         digest = sha256(b"coforge-template\0" + template_id.encode() + b"\0")
@@ -83,7 +83,7 @@ def _process_thread(graph, path, approve_all, digest, template_id):
         coverage = source_coverage(data, source, repair=True)
         updates = {"extracted_data": data.model_dump(), "overviews_checked": True, "coverage_issues": coverage}
         if coverage or updates["extracted_data"] != snapshot.values["extracted_data"] or snapshot.next:
-            updates["flagged_issues"] = verify(data, source, coverage)
+            updates["flagged_issues"] = verify(data, source, coverage, unsupported=coverage)
             graph.update_state(config, updates, as_node="extract")
         else:
             graph.update_state(config, {**updates, "validation_passed": True}, as_node="review")

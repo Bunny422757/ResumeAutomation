@@ -37,8 +37,7 @@ boilerplate and narrative sentences. Preserve product qualifications such as AWS
 For each engagement copy only an explicit project overview, description or identifiable summary paragraph
 into description. If absent or unclear return "". Never borrow responsibilities, methods or tool stacks.
 Copy an explicitly named project title or explicit project heading verbatim and set descriptive_title false.
-Otherwise generate a concise 3 to 6-word Title Case noun phrase based only on that engagement's domain
-and responsibilities, and set descriptive_title true. Never substitute employers, roles or lists of tools.
+If no project name is supplied, leave the title empty. Exclude project numbering from titles.
 Use the named client over the employer for organization_name. Preserve actual client and organization names and domain terms exactly as written
 throughout, including role text. Never substitute generic labels. Return an empty private_names list.
 Check inline labels, table cells and side-column dates. The PDF text layer is another reading of the same
@@ -46,8 +45,8 @@ resume. Emit each engagement once. When Roles & Responsibilities and a numbered 
 the same work, build the project list from the numbered projects. Attach the corresponding responsibilities
 using the named client, product, domain and role as evidence. A role heading above a list of duties is not
 a second project. For the role field use the job title without the experience label or location.
-Keep each client project separate. When several client projects are listed under one dated
-employment or role, give each its shared period unless the project has its own dates.
+Keep each client project separate. Copy only dates attributable to the individual project.
+Leave duration empty when only employment dates are supplied.
 Keep current end dates as Present, including after full calendar dates. Sort newest first when dates permit,
 otherwise retain source order. Use null for absent contacts and empty strings or lists for other missing fields.
 An absent optional project overview, education, achievements or total experience is expected. Report other gaps and confidence from 0 to 1.

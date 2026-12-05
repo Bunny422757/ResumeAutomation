@@ -3,12 +3,13 @@
 import re
 
 from .coverage import source_coverage
-from .presentation import DATE_RANGE
+from .overviews import NUMBERED_PROJECT
+from .presentation import DATE_RANGE, display_duration
 from .project_metadata import overview_records, project_blocks
 from .schema import CoforgeResumeSchema
 
 
-def verify(data: CoforgeResumeSchema, source, coverage=None):
+def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None):
     issues = list(source.warnings) + (source_coverage(data, source) if coverage is None else coverage)
     if data.confidence_score < 0.90:
         issues.append(f"Low extraction confidence ({data.confidence_score}).")
@@ -20,13 +21,16 @@ def verify(data: CoforgeResumeSchema, source, coverage=None):
 
     text = quote_text(source.text) + "\n" + quote_text(source.pdf_text)
 
-    def check(label, values, evidence=text, *, flags=0):
+    def check(label, values, evidence=text, *, flags=re.I):
         if not values:
             issues.append(f"Missing {label}.")
         for value in values:
             quote = quote_text(value)
             if not quote or not re.search(r"(?<!\w)" + re.escape(quote) + r"(?!\w)", evidence, flags):
-                issues.append(f"Inspect {label}: {value!r}.")
+                issue = f"Inspect {label}: {value!r}."
+                issues.append(issue)
+                if unsupported is not None and quote:
+                    unsupported.append(issue)
 
     check("candidate name", [data.full_name])
     for field in ("email", "phone"):
@@ -60,17 +64,29 @@ def verify(data: CoforgeResumeSchema, source, coverage=None):
             issues.append(f"Check {label} duration: a start and end month/year or Present is required.")
         if project.descriptive_title:
             issues.append(f"Confirm descriptive title for {label}: {project.project_title!r}.")
-        evidence = quote_text(markdown) + "\n" + quote_text(native)
-        if record:
+        named = [block for block in (markdown, native) if NUMBERED_PROJECT.match(block)]
+        evidence = "\n".join(quote_text(block) for block in named or [markdown, native])
+        if named:
+            periods = {
+                display_duration(value) or quote_text(value).casefold()
+                for block in named
+                for value in re.findall(r"(?im)^(?:project )?(?:duration|period|dates)[ \t]*[:|][ \t]*([^|\n]+)", block)
+                if value.strip()
+            }
+            duration = display_duration(project.duration) or quote_text(project.duration).casefold()
+            if periods and periods != {duration}:
+                issue = f"Resolve the source duration for {label}."
+                issues.append(issue)
+                if unsupported is not None:
+                    unsupported.append(issue)
+        if record and not named:
             evidence += "\n" + quote_text(record.text)
             if record.overview and not project.description:
                 issues.append(f"Explicit overview missing from {label}.")
         if not evidence.strip():
             issues.append(f"Verify which source block belongs to {label}.")
         for field in ("organization_name", "project_title", "role", "duration", "description"):
-            if (field == "description" and not project.description) or (
-                field == "project_title" and project.descriptive_title
-            ):
+            if field == "description" and not project.description:
                 continue
             check(f"{label} {field}", [getattr(project, field)], evidence)
         check(f"{label} responsibilities", project.responsibilities, evidence)

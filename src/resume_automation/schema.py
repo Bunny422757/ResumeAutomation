@@ -37,6 +37,7 @@ class ProjectBlock(Contract):
     @field_validator("project_title")
     @classmethod
     def remove_title_label(cls, value: str) -> str:
+        value = re.sub(r"^project\s*#?\s*\d+\s*[:|–—-]\s*", "", value.strip(), flags=re.I)
         value = re.sub(r"^(?:name of the project|project(?: name| title)?|title)\s*:\s*",
                        "", value.strip(), flags=re.I)
         value = re.sub(r"(?:\s*[,|–—-]?\s*Client(?: Name)?\s*[:|].*)$", "", value, flags=re.I)

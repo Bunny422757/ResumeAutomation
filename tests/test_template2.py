@@ -19,6 +19,7 @@ from resume_automation.schema import CoforgeResumeSchema
 from resume_automation.studio.app import create_app
 from resume_automation.studio.config import Settings
 from resume_automation.studio.conversion import render_document
+from resume_automation.studio.uploads import BatchError
 from resume_automation.studio.worker import process_slot
 from resume_automation.template2.mapping import (
     AWARDS,
@@ -162,6 +163,58 @@ class MappingTests(unittest.TestCase):
 
 
 class PublicationTests(unittest.TestCase):
+    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    def test_numbered_project_boundaries_dates_and_contributions(self, gateway):
+        from resume_automation.extraction import _repair_pdf_bullet_wraps
+
+        raw = ("Taylor Example\nEmployment History\nProvider | Jan 2020 - Present\n"
+               "PROJECT 1 – Older\nOrganization: Provider\nRole: Engineer\nDuration: Jan 2021 - Dec 2021\n"
+               "Roles & Responsibilities\n• Tested older releases.\n"
+               "PROJECT 2 – Newer\nOrganization: Provider\nRole: Engineer\nDuration: Mar 2024 - Present\n"
+               "Roles & Responsibilities\n• Checked current\nreleases.\n"
+               "PROJECT 3 – Parallel\nOrganization: Provider\nDuration: Mar 2024 - Present\n"
+               "PROJECT 4 – Undated\nOrganization: Provider\n"
+               "ADDITIONAL AUTOMATION EXPERIENCE\n• Mentored trainees.")
+        projects = [dict(organization_name="Provider", role="", project_title=f"PROJECT {n} – {title}",
+                         duration="Jan 2021 - Dec 2021", responsibilities=[], descriptive_title=False,
+                         description="Provider", client="Provider")
+                    for n, title in [(3, "Parallel"), (1, "Older"), (4, "Undated"), (2, "Newer")]]
+        projects[1]["responsibilities"] = ["Tested older releases. PROJECT 2 – Newer", "Mentored trainees."]
+        data = dict(payload(), full_name="Taylor Example", projects=projects, technical_skills={},
+                    email=None, phone=None, certifications=[], profile_summary=[])
+        gateway.return_value = router_json(data)
+        source = _repair_pdf_bullet_wraps(raw)
+        with TemporaryDirectory() as tmp:
+            word, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
+            paragraphs = [p.text for p in Document(word).paragraphs]
+        self.assertEqual([p for p in paragraphs if p.startswith("Project ") and p[8:9].isdigit()],
+                         ["Project 1: Newer", "Project 2: Parallel", "Project 3: Older", "Project 4: Undated"])
+        self.assertEqual([p for p in paragraphs if p.startswith("Duration:")],
+                         ["Duration: Mar 2024 – Present"] * 2 + ["Duration: Jan 2021 – Dec 2021", "Duration: "])
+        self.assertEqual(paragraphs.count("Checked current releases."), 1)
+        self.assertEqual(paragraphs.count("Tested older releases."), 1)
+        self.assertEqual(paragraphs.count("Key Contributions:"), 2)
+        self.assertFalse(any("Mentored trainees" in p or p == "Client: Provider" for p in paragraphs))
+
+    def test_unsupported_facts_block_publication_and_bulk_approval(self):
+        source = "Test Candidate\nProject 1: Migration\nRole: Engineer\nDuration: Jan 2021 - Dec 2021"
+        project = dict(project_title="Migration", organization_name="", role="Engineer",
+                       duration="Jan 2021 - Dec 2021", responsibilities=["Invented achievement."])
+        data = dict(payload(), email=None, phone=None, profile_summary=[], certifications=[],
+                    technical_skills={}, projects=[project])
+        with TemporaryDirectory() as tmp, patch("resume_automation.studio.conversion.extract_source",
+                                                return_value=data):
+            root = Path(tmp)
+            with self.assertRaisesRegex(BatchError, "Invented achievement"):
+                render_document(".txt", source.encode(), root, template_id="template2")
+            path = root / "source.txt"
+            path.write_text(source, encoding="utf8")
+            graph = build_graph(output_dir=root, extractor=lambda _: data)
+            config = {"configurable": {"thread_id": "unsupported"}}
+            self.assertTrue(graph.invoke({"file_path": str(path)}, config)["__interrupt__"])
+            self.assertTrue(graph.invoke(Command(resume={"approved": True}), config)["__interrupt__"])
+            self.assertFalse(list(root.glob("**/*.docx")))
+
     def test_only_sections_with_displayable_details_are_rendered(self):
         data = payload()
         data.update(profile_summary=["https://example.com"], certifications=[" "],
@@ -189,7 +242,10 @@ class PublicationTests(unittest.TestCase):
                                              for i in range(150)])
             project["contribution_groups"] = [{"heading": "Quality Checks", "items": project["responsibilities"][-2:]}]
             data.update(full_name="Morgan Example", projects=[project])
-            path.write_text("Morgan Example\nProjects\nProject: Migration\n" +
+            data["confidence_score"] = 0.85
+            path.write_text("Morgan Example\ncandidate@example.org\n555-0102\nBuilds tools.\nPython\nCertificate A\n"
+                            "Project: Migration\nOrg 3\nEmployer: Example Ltd\nClient: Retail Client\n"
+                            "Senior Analyst\nRetail\nPune\nPython\nJanuary 2023 to March 2023\nReviewed data.\nQuality Checks\n" +
                             "\n".join("- " + text for text in project["responsibilities"]), encoding="utf8")
             graph = build_graph(output_dir=root, extractor=lambda _: data)
             config = {"configurable": {"thread_id": "review-test"}}
@@ -257,7 +313,8 @@ class PublicationTests(unittest.TestCase):
         project = data["projects"][0]
         project.update(project_title="Warehouse Migration", responsibilities=["Built the staging tables."])
         data["projects"] = [project]
-        source = ("Test Candidate\nProject: Warehouse Migration\nClient: Org 3\n"
+        source = ("Test Candidate\ncandidate@example.org\n555-0102\nBuilds tools.\nPython\nCertificate A\n"
+                  "Project: Warehouse Migration\nClient: Org 3\nEngineer\nJanuary 2023 to March 2023\nReviewed data.\n"
                   "Roles & Responsibilities:\n- Built the staging tables.\n"
                   "Project Deliverables:\n- Delivered the release checklist.\n"
                   "Key Contributions:\n- Validated the migration.")
@@ -271,7 +328,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_one_through_five_deliver_word_files_even_without_pdf(self):
         with TemporaryDirectory() as tmp, patch("resume_automation.studio.conversion.extract_source",
-                                               return_value=payload()), patch(
+                                               return_value=dict(payload(), projects=[], email=None, phone=None, profile_summary=[], certifications=[])), patch(
                 "resume_automation.studio.conversion.render_preview", side_effect=RuntimeError):
             app = create_app(replace(Settings.load(), directory=Path(tmp)))
             client = app.test_client()
@@ -282,7 +339,7 @@ class PublicationTests(unittest.TestCase):
                 with self.subTest(count=count):
                     response = client.post("/api/batches", headers={"Idempotency-Key": str(uuid4())},
                                            data={"template_id": "template2", "files": [
-                                               (BytesIO(b"Test Candidate"), "resume.txt") for _ in range(count)]})
+                                               (BytesIO(b"Test Candidate\nPython"), "resume.txt") for _ in range(count)]})
                     self.assertEqual(response.status_code, 202)
                     batch, lease = store.claim()
                     for slot in store.pending(batch):
@@ -345,7 +402,9 @@ class PublicationTests(unittest.TestCase):
                 store.renew(batch, lease, 2)
                 self.assertEqual([r["status"] for r in client.get(url).json["progress"]],
                                  ["failed", "processing"])
-                with patch("resume_automation.studio.conversion.extract_source", return_value=payload()):
+                with patch("resume_automation.studio.conversion.extract_source", return_value=dict(
+                        payload(), full_name="Example Candidate", projects=[], certifications=[], profile_summary=[],
+                        technical_skills={}, education=["Bachelor of Science"], email=None, phone=None)):
                     process_slot(store, batch, lease, 2, Path(tmp))
                 result = client.get(url).json
                 self.assertEqual((result["state"], result["template_id"]), ("partial", "template3"))

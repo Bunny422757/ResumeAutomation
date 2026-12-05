@@ -8,7 +8,7 @@ from html import unescape
 from pathlib import Path
 from threading import Lock
 
-import requests
+import requests  # noqa: F401 - older integrations patch extraction.requests
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from pydantic import ValidationError
@@ -25,7 +25,7 @@ from .gateway import (  # noqa: F401
     configured_llm,
     request_captions,
 )
-from .overviews import RESPONSIBILITIES, Section, word_sections
+from .overviews import NUMBERED_PROJECT, RESPONSIBILITIES, SECTION_END, Section, word_sections
 from .project_metadata import (  # noqa: F401
     overview_evidence,
     overview_records,
@@ -148,6 +148,8 @@ def _repair_pdf_bullet_wraps(text: str) -> str:
         if (
             current_bullet is not None
             and heading not in _PDF_HEADINGS
+            and not NUMBERED_PROJECT.match(line)
+            and not SECTION_END.fullmatch(line)
             and not _PDF_LABEL.match(line)
             and not re.fullmatch(RESPONSIBILITIES, line.rstrip(" :"), re.I)
             and not is_skill_heading(line.rstrip(":"))
@@ -174,11 +176,26 @@ def _is_missing_huggingface_model(error: Exception) -> bool:
     return False
 
 
+def join_pdf_pages(pages: list[str]) -> str:
+    """Drop repeated running headers and footers between pages before joining bullet text."""
+    rows = [page.strip().splitlines() for page in pages]
+    for edge in (0, -1):
+        seen = set()
+        for lines in rows:
+            if not lines:
+                continue
+            value = lines[edge].strip()
+            if value in seen and (" | " in value or re.search(r"\bpage\s+\d+\b", value, re.I)):
+                lines.pop(edge)
+            seen.add(value)
+    return "\n\n".join("\n".join(lines) for lines in rows)
+
+
 def _read_pdf_text(path: Path) -> str:
     import pypdfium2
 
     with _conversion_lock, pypdfium2.PdfDocument(path) as pdf:
-        return "\n\n".join(page.get_textpage().get_text_bounded() for page in pdf)
+        return join_pdf_pages([page.get_textpage().get_text_bounded() for page in pdf])
 
 
 def _load_pdf_without_docling(path: Path, model_error: Exception) -> SourceDocument:
@@ -270,56 +287,18 @@ def invalid_title(title: str, project: ProjectBlock, skills: set[str]) -> bool:
 
 def repair_titles(resume: CoforgeResumeSchema, source: SourceDocument) -> None:
     skills = {item.casefold() for items in resume.technical_skills.values() for item in items}
-    pending = []
-    engagements = []
     for project, block, native in zip(
         resume.projects,
         project_blocks(resume.projects, source.text),
         project_blocks(resume.projects, source.pdf_text),
     ):
         title = project.project_title
-        # A real project can share a product or client name. A labelled project name wins.
-        if title and re.search(
-            r"(?im)^\s*[|* ]*(?:name of the project|project(?: name| title)?)"
-            r"\s*[:|]\s*\**" + re.escape(title) + r"\**\s*(?:\||$)",
-            block + "\n" + native,
-        ):
-            project.descriptive_title = False
-            continue
-        if not invalid_title(title, project, skills) and (
-            not project.descriptive_title or 3 <= len(title.split()) <= 6
-        ):
-            continue
-        if not title and not any(
-            quote and (quote in block or quote in native)
-            for quote in [project.role, *project.responsibilities]
-        ):
-            continue  # No attributable work to name. Verification flags the missing title.
-        pending.append(project)
-        engagements.append(
-            {
-                "organization": project.organization_name,
-                "role": project.role,
-                "overview": project.description,
-                "responsibilities": project.responsibilities,
-                "source": block or native,
-            }
-        )
-    if pending:
-        try:
-            titles = request_captions(engagements)
-        except (ValueError, requests.RequestException):
-            titles = []
-        if len(titles) != len(pending):
-            titles = [""] * len(pending)
-        for project, title in zip(pending, titles):
-            if invalid_title(title, project, skills) or not 3 <= len(title.split()) <= 6:
-                project.project_title = ""
-                project.descriptive_title = False
-                source.warnings.append("Check the project title against the original resume.")
-                continue
-            project.project_title = title.strip()
-            project.descriptive_title = True
+        explicit = any(NUMBERED_PROJECT.match(line) or re.match(
+            r"^(?:name of the project|project(?: name| title)?|title)\s*[:|]", line, re.I
+        ) for line in (block + "\n" + native).splitlines() if title and title.casefold() in line.casefold())
+        if not explicit and (project.descriptive_title or invalid_title(title, project, skills)):
+            project.project_title = ""
+        project.descriptive_title = False
 
 
 def parse_gateway_resume(content: str, source: SourceDocument) -> CoforgeResumeSchema:

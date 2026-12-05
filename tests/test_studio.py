@@ -329,7 +329,7 @@ class BatchTests(unittest.TestCase):
         from tests.gateway import facts
 
         payload = facts("Taylor Example")
-        payload["projects"] = []
+        payload.update(projects=[], technical_skills=[], profile_summary=[])
         gateway.return_value = json.dumps(payload)
         source = b"Taylor Example\nClient: Shared\nProject Overview: First passage.\nClient: Shared\nProject Overview: Second passage."
         path, warnings = render_document(".txt", source, self.root, self.settings.template)
@@ -353,7 +353,7 @@ class BatchTests(unittest.TestCase):
             self.assertIn(expected, source.text)
 
     def test_cli_publishes_successful_files_in_each_batch(self):
-        from tests.gateway import NAMES, SUMMARY, Gateway
+        from tests.gateway import NAMES, SUMMARY, Gateway, facts
 
         gateway = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
         self.addCleanup(gateway.server_close)
@@ -365,6 +365,12 @@ class BatchTests(unittest.TestCase):
             doc = Document()
             doc.add_paragraph(name)
             doc.add_paragraph(SUMMARY)
+            doc.add_paragraph("Languages: Python, SQL")
+            for project in facts(name)["projects"]:
+                for field in ("project_title", "organization_name", "role"):
+                    doc.add_paragraph(project[field])
+                for duty in project["responsibilities"]:
+                    doc.add_paragraph(duty)
             doc.save(inbox / f"{index}.docx")
         env = {
             **os.environ,

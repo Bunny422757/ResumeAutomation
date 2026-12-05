@@ -11,6 +11,11 @@ RESPONSIBILITIES = (
     r"(?:(?:my|key|project|primary|main|core)\s+)?"
     r"(?:(?:(?:roles?|duties)\s*(?:&|and)\s*)?responsibilities|duties|contributions?|tasks?|deliverables?)"
 )
+NUMBERED_PROJECT = re.compile(r"^project[ \t]*#?[ \t]*\d+[ \t]*[:|–—-][ \t]*(\S[^\n]*)", re.I)
+SECTION_END = re.compile(
+    r"(?:additional(?: [\w&/-]+)* experience|(?:professional|work) experience|employment history|"
+    r"education(?:al qualifications?)?|(?:professional )?certifications?|"
+    r"(?:professional |key )?achievements|technical skills|references)\s*:?", re.I)
 _IDENTITY = re.compile(
     r"^(client(?: name)?|customer(?: name)?|organi[sz]ation(?: name)?|name of the project|"
     r"project(?: name| title|\s*#?\d+)?)\s*[:|]\s*(.+)", re.I)
@@ -41,7 +46,7 @@ def sections(text: str, responsibilities: frozenset[str] = frozenset()) -> list[
         line = raw.strip().strip("|").strip().replace("**", "").strip()
         content = line.lstrip("#").strip()
         identity = _IDENTITY.match(content)
-        if re.match(r"^\d+[.)]\s+", content) and any(
+        if NUMBERED_PROJECT.match(content) or SECTION_END.fullmatch(content) or re.match(r"^\d+[.)]\s+", content) and any(
             re.match(r"^\s*(?:technolog|& tools\b|tools\b|domain\s*:|project (?:overview|description)\b)",
                      following, re.I) for following in source_lines[index + 1:index + 3]
         ):

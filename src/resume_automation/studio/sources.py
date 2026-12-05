@@ -12,7 +12,7 @@ from docx.text.paragraph import Paragraph
 from lxml import etree, html
 from PIL import Image
 
-from ..extraction import SourceDocument, _repair_pdf_bullet_wraps
+from ..extraction import SourceDocument, _repair_pdf_bullet_wraps, join_pdf_pages
 from ..overviews import word_sections
 from .config import TEXT_FORMATS, WRITER_FORMATS
 from .ocr import MAX_PIXELS, ocr
@@ -87,7 +87,7 @@ def read_pdf(content, capture=None):
             finally:
                 page.close()
     return SourceDocument(
-        _repair_pdf_bullet_wraps("\n\n".join(pages)),
+        _repair_pdf_bullet_wraps(join_pdf_pages(pages)),
         ["Review text recognized from scans."] if scanned else [],
     )
 

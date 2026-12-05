@@ -2,21 +2,27 @@
 
 import re
 
-from .overviews import RESPONSIBILITIES, match_sections, sections
+from .overviews import NUMBERED_PROJECT, RESPONSIBILITIES, SECTION_END, match_sections, sections
 from .presentation import DATE_RANGE, display_duration
 
 
 def project_blocks(projects, text):
     """Locate engagements independently in each reading, even when output is reordered."""
-    lines = [line.strip().lstrip("#").strip() for line in text.splitlines() if line.strip()]
+    lines = [line.replace("**", "").strip().strip("#| ") for line in text.splitlines() if line.strip()]
+    numbered = {i: match[1] for i, line in enumerate(lines) if (match := NUMBERED_PROJECT.match(line))}
     starts = []
     for project in projects:
+        named = [i for i, title in numbered.items() if title.casefold() == project.project_title.casefold()]
+        if len(named) == 1:
+            starts.append(named[0])
+            continue
         hits = []
         for anchor in (project.organization_name, project.project_title):
             if not anchor.strip():
                 continue
             pattern = re.compile(r"(?<!\w)" + re.escape(anchor.strip()) + r"(?!\w)", re.I)
-            matches = [i for i, line in enumerate(lines) if pattern.search(line)]
+            exact = [i for i, line in enumerate(lines) if line.casefold() == anchor.strip().casefold()]
+            matches = exact or [i for i, line in enumerate(lines) if pattern.search(line)]
             if len(matches) == 1:
                 hits.extend(matches)
         start = min(hits) if hits else None
@@ -27,12 +33,10 @@ def project_blocks(projects, text):
         if start is None or starts.count(start) > 1:
             yield ""
             continue
-        end = min((n for n in starts if n is not None and n > start), default=len(lines))
+        end = min((n for n in (*starts, *numbered) if n is not None and n > start), default=len(lines))
         block = []
         for line in lines[start:end]:
-            if re.fullmatch(
-                r"education(?:al qualifications?)?|certifications?|employment history", line, re.I
-            ):
+            if SECTION_END.fullmatch(line):
                 break
             block.append(line)
         yield "\n".join(block)
@@ -72,6 +76,11 @@ def overview_records(projects, source):
             list(match_sections(projects, records)) if len(records) > 1 else [None] * len(projects)
         )
         for i, block in enumerate(project_blocks(projects, text)):
+            if NUMBERED_PROJECT.match(block):
+                local = sections(block, responsibilities)
+                if len(local) == 1:
+                    resolved[i] = local[0]
+                    continue
             if resolved[i] and resolved[i].overview:
                 continue
             record = global_matches[i]
@@ -85,7 +94,7 @@ def overview_records(projects, source):
 
 
 _TIMELINE_LABEL = re.compile(
-    r"(?:(?:employment|assignment|project|role)\s+)?(?:period|duration|dates)\s*[:|]", re.I
+    r"(?:(?:assignment|project)\s+)?(?:period|duration|dates)\s*[:|]", re.I
 )
 _TIMELINE_BOUNDARY = re.compile(
     r"(?:employer|company|organi[sz]ation)\s*[:|]|(?:education(?:al qualifications)?|certifications?|"
@@ -130,9 +139,8 @@ def project_timelines(projects, text):
                 periods[line_index] = date_match[0]
 
     # A date on or immediately below a client heading belongs to that client.
-    # Other dated headings open a parent period for the client entries below.
+    # Other dated headings end the current context.
     project_periods = {}
-    employment_periods = {}
     boundaries = {line_index for line_index, line in enumerate(lines) if _TIMELINE_BOUNDARY.match(line)}
     for line_index, period in periods.items():
         if line_index and line_index - 1 in periods and _TIMELINE_LABEL.fullmatch(lines[line_index - 1]):
@@ -156,14 +164,10 @@ def project_timelines(projects, text):
         if line_index == heading_index or date_in_header:
             project_periods[heading_index] = period
         else:
-            employment_periods[line_index] = period
             boundaries.add(line_index)
 
     period_candidates = [[] for _ in projects]
-    employment_period = None
     for line_index in range(len(lines)):
-        if line_index in boundaries:
-            employment_period = employment_periods.get(line_index)
         if line_index not in headings:
             continue
         end = next(
@@ -181,7 +185,7 @@ def project_timelines(projects, text):
                 " ".join(duty.casefold().split()) in evidence for duty in project.responsibilities if duty
             )
             period_candidates[project_index].append(
-                (score, project_periods.get(line_index, employment_period))
+                (score, project_periods.get(line_index))
             )
     for options in period_candidates:
         best = max((score for score, _ in options), default=0)
@@ -222,36 +226,46 @@ def recover_project_metadata(resume, source):
     )
     for index, project in enumerate(resume.projects):
         titles, durations = set(), {}
+        named_blocks = [r[index] for r in readings if NUMBERED_PROJECT.match(r[index])]
+        blocks = named_blocks or [r[index] for r in readings]
         # Read each field only from a block matched to this engagement.
         for field, label in (
             ("client", r"(?:client|customer)(?: name)?"),
             ("employer", r"(?:employer|company|organi[sz]ation)(?: name)?"),
+            ("role", r"(?:candidate |project )?role|position|designation"),
             ("location", r"(?:project )?location"),
             ("domain", r"(?:business )?domain|industry"),
-            ("environment", r"(?:project )?environment|tech(?:nology)? stack"),
+            ("environment", r"(?:project )?environment|tech(?:nology)? stack|testing approach"),
         ):
             values = {
                 value.strip()
-                for reading in readings
+                for block in blocks
                 for value in re.findall(
-                    rf"(?:^|\|)[ \t]*(?:{label})[ \t]*[:|][ \t]*([^|\n]+)", reading[index], re.M | re.I
+                    rf"(?:^|\|)[ \t]*(?:{label})[ \t]*[:|][ \t]*([^|\n]+)", block, re.M | re.I
                 )
                 if value.strip()
             }
             if len(values) == 1:
                 setattr(project, field, values.pop())
-        for blocks in readings:
+            elif named_blocks and field == "client":
+                # An organization named in a project need not be its client.
+                project.client = ""
+        for block in blocks:
             # Recover only header metadata. Later dates can describe another assignment.
-            lines = blocks[index].splitlines()
+            lines = block.splitlines()
             for offset, line in enumerate(lines):
                 if offset + 1 < len(lines) and re.fullmatch(r"[|:\s-]+", lines[offset + 1]):
                     continue  # Adjacent cells in a Markdown header are other labels.
-                if offset and re.match(r"(?:client|organization)\s*[:|]", line, re.I):
+                if offset and not named_blocks and re.match(r"(?:client|organization)\s*[:|]", line, re.I):
                     if not any(
                         a and a.casefold() in line.casefold()
                         for a in (project.organization_name, project.project_title)
                     ):
                         break
+                if (offset and not re.search(r"[:|]", line) and not DATE_RANGE.fullmatch(line)
+                        and line.casefold() not in {v.casefold() for v in
+                            (project.organization_name, project.project_title, project.role)}):
+                    break
                 cells = [v.strip(" *") for v in line.strip("|").split("|")]
                 for j, cell in enumerate(cells):
                     label, _, value = cell.partition(":")
@@ -272,10 +286,13 @@ def recover_project_metadata(resume, source):
                         ):
                             titles.add(cleaned_title)
                     if re.fullmatch(
-                        r"(?:(?:project|employment) )?(?:duration|period|dates)", label.strip(), re.I
+                        r"(?:(?:project|assignment) )?(?:duration|period|dates)", label.strip(), re.I
                     ):
                         value = value or (lines[offset + 1] if offset + 1 < len(lines) else "")
                         matches = DATE_RANGE.finditer(value)
+                        if re.fullmatch(r"(?:19|20)\d{2}(?:\s*(?:[-–—]|to)\s*(?:(?:19|20)\d{2}|present))?"
+                                        r"|(?:\d+(?:\.\d+)?\s*(?:years?|months?)\s*)+", value, re.I):
+                            durations.setdefault(value.casefold(), value)
                     elif offset < 8 and (
                         DATE_RANGE.fullmatch(cell)
                         or any(
@@ -292,9 +309,10 @@ def recover_project_metadata(resume, source):
         description = " ".join(project.description.split())
         if records[index] and records[index].overview:
             project.description = records[index].overview
+        elif named_blocks:
+            project.description = ""
         elif description:
             # A layout error can turn a responsibility or an environment cell into prose.
-            blocks = [reading[index] for reading in readings]
             quote = description.casefold()
             in_block = any(quote in overview_evidence(block) for block in blocks)
             in_bullet = any(
@@ -302,11 +320,14 @@ def recover_project_metadata(resume, source):
             )
             if not in_block or in_bullet:
                 project.description = ""
-        if (not project.project_title or project.descriptive_title) and len(titles) == 1:
+        if len(titles) == 1:
             project.project_title = titles.pop()
             project.descriptive_title = False
-        timeline = next((period for period in timelines[index] if period), None)
-        if timeline:
-            project.duration = timeline
-        elif not DATE_RANGE.search(project.duration) and len(durations) == 1:
+        # Explicit project metadata takes precedence over dates from matching headings.
+        if len(durations) == 1:
             project.duration = next(iter(durations.values()))
+        elif durations or named_blocks:
+            project.duration = ""
+        else:
+            periods = {period for period in timelines[index] if period}
+            project.duration = periods.pop() if len(periods) == 1 else ""
