@@ -1,0 +1,74 @@
+"""Convert folder inputs independently and publish the successful Word documents."""
+
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from .config import Settings
+from .conversion import render_document
+from .uploads import BatchError, batch_member_name, read_upload, require_batch_size
+
+
+def _convert_file(path, slot, root, template):
+    with path.open("rb") as stream:
+        upload = read_upload(path.name, stream, Settings.load().file_mb)
+    folder = root / str(slot)
+    folder.mkdir()
+    render_document(upload.suffix, upload.content, folder, template)
+
+
+def convert_directory(files, output, template, workers):
+    require_batch_size(files)
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output, prefix=".pending-") as scratch:
+        root = Path(scratch)
+        documents = root / "documents"
+        documents.mkdir()
+        timeout = Settings.load().timeout
+
+        def run(item):
+            slot, path = item
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-m", "resume_automation.studio.directory",
+                     str(path), str(slot), str(root), str(template)],
+                    capture_output=True, timeout=timeout, check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return f"Resume {slot} ({path.name}) exceeded the time limit."
+            except OSError:
+                return f"Could not start conversion for resume {slot} ({path.name})."
+            if result.returncode:
+                detail = result.stdout.decode("utf-8", errors="replace").strip().splitlines()
+                return f"Resume {slot} ({path.name}): {detail[-1] if detail else 'The conversion worker stopped.'}"
+            return None
+
+        used = set()
+        with ThreadPoolExecutor(max_workers=min(workers, len(files))) as pool:
+            for slot, error in enumerate(pool.map(run, enumerate(files, 1)), 1):
+                if error:
+                    print(error, file=sys.stderr)
+                    continue
+                document, = (root / str(slot)).glob("*.docx")
+                target = documents / batch_member_name(slot, document.name, used)
+                target.parent.mkdir(exist_ok=True)
+                document.rename(target)
+        if not any(documents.iterdir()):
+            raise BatchError("No resumes were converted.")
+        destination = output / f"batch-{uuid4().hex}"
+        documents.rename(destination)
+        return destination
+
+
+if __name__ == "__main__":
+    path, slot, root, template = sys.argv[1:]
+    try:
+        _convert_file(Path(path), int(slot), Path(root), Path(template))
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, BatchError) else f"Conversion failed ({type(exc).__name__})."
+        sys.stdout.buffer.write(reason.encode("utf-8"))
+        sys.exit(1)

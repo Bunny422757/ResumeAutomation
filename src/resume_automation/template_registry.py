@@ -1,70 +1,17 @@
-"""Trusted layout definitions used by both document generation paths."""
+"""Catalog used to select the independent template implementations."""
 
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Generic, Protocol, Sequence, TypeVar
 
-from .paths import MASTER_TEMPLATE
-from .presentation import resume_filename
-from .template2.render import write_document
-from .template2.source import Evidence
-from .template_engine import populate_coforge_document
+from resume_automation_template1 import studio as original_studio
+from resume_automation_template1.paths import MASTER_TEMPLATE
+from resume_automation_template1.presentation import resume_filename
+from resume_automation_template1.template_engine import populate_coforge_document
+
+from .layouts import ResumeTemplate, StudioLayout
+from .template2.config import LAYOUT as UNIVERSAL_LAYOUT
 
 DEFAULT_TEMPLATE_ID = "template_1"
 TEMPLATE2_ID = "template_2"
-
-
-@dataclass(frozen=True)
-class StudioLayout:
-    public_id: str
-    title: str
-    description: str
-    thumbnail: str
-    min_files: int = 1
-    preview_pdf: str | None = None
-
-
-def canonical_id(value):
-    """Accept either the Studio identifier or the internal checkpoint identifier."""
-    for template_id, template in TEMPLATE_REGISTRY.items():
-        if template.studio and template.studio.public_id == value:
-            return template_id
-    return value
-
-
-Resume = TypeVar("Resume")
-RendererInput = TypeVar("RendererInput", contravariant=True)
-
-
-class DocumentRenderer(Protocol[RendererInput]):
-    def __call__(
-        self,
-        data: RendererInput,
-        template_path: Path,
-        output_path: Path,
-        *,
-        additional_details: Sequence[str],
-    ) -> Path: ...
-
-
-@dataclass(frozen=True)
-class ResumeTemplate(Generic[Resume]):
-    master: Path
-    filename: Callable[[Resume], str]
-    renderer: DocumentRenderer[Resume]
-    evidence_mapper: Callable[[list[Evidence]], Resume] | None = None
-    studio: StudioLayout | None = None
-    export_cli_pdf: bool = False
-
-    def write(self, data, folder, *, master=None, additional_details=()):
-        destination = Path(folder) / self.filename(data)
-        return self.renderer(
-            data,
-            self.master if master is None else master,
-            destination,
-            additional_details=additional_details,
-        )
-
 
 TEMPLATE_REGISTRY = {
     DEFAULT_TEMPLATE_ID: ResumeTemplate(
@@ -77,22 +24,19 @@ TEMPLATE_REGISTRY = {
             "Profile and project tables",
             "template-page.webp",
             preview_pdf="template-preview.pdf",
+            asset_directory=Path(original_studio.__file__).with_name("static"),
         ),
     ),
-    TEMPLATE2_ID: ResumeTemplate(
-        master=Path(__file__).with_name("resources") / "template2.docx",
-        filename=resume_filename,
-        renderer=write_document,
-        studio=StudioLayout(
-            "template2",
-            "Template 2",
-            "Coforge universal resume",
-            "template2-page.webp",
-            preview_pdf="template2-preview.pdf",
-        ),
-        export_cli_pdf=True,
-    ),
+    TEMPLATE2_ID: UNIVERSAL_LAYOUT,
 }
+
+
+def canonical_id(value):
+    """Accept either the Studio identifier or the internal checkpoint identifier."""
+    for template_id, template in TEMPLATE_REGISTRY.items():
+        if template.studio and template.studio.public_id == value:
+            return template_id
+    return value
 
 
 def get_template(template_id: str) -> ResumeTemplate:

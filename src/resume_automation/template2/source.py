@@ -182,7 +182,7 @@ def page_order(records):
 
 
 def read_evidence(suffix, content):
-    from ..studio.sources import load_source
+    from .sources import load_source
 
     pages = []
     word = []

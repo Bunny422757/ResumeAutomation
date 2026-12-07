@@ -1,27 +1,22 @@
 import argparse
 import json
 import sys
-from hashlib import sha256
 from pathlib import Path
-from threading import Lock
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
-from .coverage import source_coverage
-from .extraction import load_source_with_docling
+from resume_automation_template1 import cli as original_cli
+
 from .paths import INPUT_DIR, LEGACY_INPUT_DIR, MASTER_TEMPLATE, OUTPUT_DIR, resolve_input_path
-from .pipeline import build_graph, verify
-from .schema import CoforgeResumeSchema
+from .pipeline import build_graph
 from .studio.config import FORMATS
 from .studio.directory import convert_directory
 from .studio.uploads import BatchError
 from .template_registry import (
     DEFAULT_TEMPLATE_ID,
-    TEMPLATE2_ID,
     TEMPLATE_REGISTRY,
     canonical_id,
-    get_template,
 )
 
 
@@ -47,67 +42,12 @@ def discover(folder):
     )
 
 
-# Identical files in concurrent batch slots share one checkpoint and output.
-_thread_locks = [Lock() for _ in range(64)]
-
-
-def _source_digest(path: Path, template_id=DEFAULT_TEMPLATE_ID) -> str:
-    digest = sha256(b"coforge-v10\0")
-    if template_id == TEMPLATE2_ID:
-        digest = sha256(b"coforge-universal-v6\0")
-    elif template_id != DEFAULT_TEMPLATE_ID:
-        # Domain-separate new layouts from every legacy v7 source digest.
-        digest = sha256(b"coforge-template\0" + template_id.encode() + b"\0")
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def process(graph, path, approve_all=False, *, template_id=DEFAULT_TEMPLATE_ID):
-    # Regenerate with the current extraction and layout after the format upgrade.
-    template_id = canonical_id(template_id)
-    get_template(template_id)
-    digest = _source_digest(path, template_id)
-    with _thread_locks[int(digest[:2], 16) % len(_thread_locks)]:
-        return _process_thread(graph, path, approve_all, digest, template_id)
+    if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
+        return original_cli.process(graph, path, approve_all)
+    from .template2.cli import process as process_universal
 
-
-def _process_thread(graph, path, approve_all, digest, template_id):
-    config = {"configurable": {"thread_id": digest}}
-    snapshot = graph.get_state(config)
-    if snapshot.values.get("extracted_data") and (
-            not snapshot.values.get("overviews_checked") or "coverage_issues" not in snapshot.values):
-        data = CoforgeResumeSchema.model_validate(snapshot.values["extracted_data"])
-        source = load_source_with_docling(path)
-        coverage = source_coverage(data, source, repair=True)
-        updates = {"extracted_data": data.model_dump(), "overviews_checked": True, "coverage_issues": coverage}
-        if coverage or updates["extracted_data"] != snapshot.values["extracted_data"] or snapshot.next:
-            updates["flagged_issues"] = verify(data, source, coverage, unsupported=coverage)
-            graph.update_state(config, updates, as_node="extract")
-        else:
-            graph.update_state(config, {**updates, "validation_passed": True}, as_node="review")
-        snapshot = graph.get_state(config)
-    if snapshot.interrupts:
-        result = {"__interrupt__": snapshot.interrupts}
-    elif snapshot.next:
-        result = graph.invoke(None, config)
-    elif (snapshot.values and Path(snapshot.values["output_docx_path"]).is_file()
-          and (not get_template(template_id).evidence_mapper or Path(snapshot.values["output_pdf_path"]).is_file())):
-        return f"Generated {snapshot.values['output_docx_path']}"
-    elif snapshot.values:
-        # Re-render a removed output from the approved checkpoint.
-        graph.update_state(config, {"validation_passed": True}, as_node="review")
-        result = graph.invoke(None, config)
-    else:
-        result = graph.invoke({"file_path": str(path.resolve()), "template_id": template_id}, config)
-    if result.get("__interrupt__"):
-        if not approve_all or result["__interrupt__"][0].value.get("coverage_issues"):
-            return f"Review {digest}"
-        result = graph.invoke(Command(resume={"approved": True}), config)
-        if result.get("__interrupt__"):
-            return f"Review {digest}"
-    return f"Generated {result['output_docx_path']}"
+    return process_universal(graph, path, approve_all, template_id=template_id)
 
 
 def main():
@@ -139,7 +79,13 @@ def main():
             parser.error(str(exc))
     args.output.mkdir(parents=True, exist_ok=True)
     with SqliteSaver.from_conn_string(str(args.output / "checkpoints.sqlite")) as saver:
-        graph = build_graph(saver, args.template, args.output, automatic=not thread)
+        selected = args.template_id
+        config = {"configurable": {"thread_id": thread}} if thread else None
+        if config:
+            checkpoint = saver.get(config)
+            if checkpoint:
+                selected = checkpoint["channel_values"].get("template_id", DEFAULT_TEMPLATE_ID)
+        graph = build_graph(saver, args.template, args.output, automatic=not thread, template_id=selected)
         if not thread:
             try:
                 status = process(graph, files[0], args.approve_all, template_id=args.template_id)
@@ -158,8 +104,14 @@ def main():
         decision = {"approved": True}
         if args.corrected:
             raw = args.corrected.read_text(encoding="utf-8-sig")
-            decision["corrected_payload"] = (json.loads(raw) if "source_records" in pending[0].value
-                                             else CoforgeResumeSchema.model_validate_json(raw).model_dump())
+            if "source_records" in pending[0].value:
+                decision["corrected_payload"] = json.loads(raw)
+            elif canonical_id(selected) == DEFAULT_TEMPLATE_ID:
+                decision["corrected_payload"] = original_cli.CoforgeResumeSchema.model_validate_json(raw).model_dump()
+            else:
+                from .template2.schema import CoforgeResumeSchema
+
+                decision["corrected_payload"] = CoforgeResumeSchema.model_validate_json(raw).model_dump()
         result = graph.invoke(Command(resume=decision), config)
         if result.get("__interrupt__"):
             print(json.dumps(result["__interrupt__"][0].value, indent=2))

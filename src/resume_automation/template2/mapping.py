@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from ..presentation import DATE_RANGE, display_duration, project_date_key
+from .presentation import DATE_RANGE, display_duration, project_date_key
 from .source import Evidence
 
 SUMMARY = "Professional Summary:"

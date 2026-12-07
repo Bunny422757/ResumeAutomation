@@ -14,7 +14,7 @@ import requests
 from pydantic import ValidationError
 
 from ..extraction import GatewayOutputError, validation_paths
-from ..template_registry import get_template
+from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .config import Settings
 from .conversion import convert, published_document
 from .store import Store
@@ -34,7 +34,7 @@ def process_slot(store, batch, lease, slot, folder, *, source_only=False):
         location = traceback.extract_tb(exc.__traceback__)[-1]
         log.error("Conversion failed batch=%s slot=%s error_type=%s function=%s line=%s",
                   batch, slot, type(exc).__name__, location.name, location.lineno)
-        if not source_only and not isinstance(exc, BatchError):
+        if canonical_id(source["template_id"]) != DEFAULT_TEMPLATE_ID and not source_only and not isinstance(exc, BatchError):
             # Let the supervisor recover a published document or launch local extraction.
             return False
         if isinstance(exc, BatchError):
@@ -110,7 +110,8 @@ def run_slot(store, batch, lease, slot, folder, *, source_only=False):
                 return
             preview = pdf.read_bytes()
         store.save(batch, lease, slot, document.name, document.read_bytes(), preview, 1)
-    elif not source_only and store.renew(batch, lease, slot):
+    elif (not source_only and canonical_id(store.source(batch, slot)["template_id"]) != DEFAULT_TEMPLATE_ID
+          and store.renew(batch, lease, slot)):
         # A crash or slow gateway before publication gets one independent local pass.
         run_slot(store, batch, lease, slot, folder, source_only=True)
     else:

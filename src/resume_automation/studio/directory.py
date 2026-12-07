@@ -7,6 +7,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from resume_automation_template1.studio import directory as original
+from resume_automation_template1.studio.uploads import BatchError as OriginalBatchError
+
 from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
 from .config import Settings
 from .conversion import optional_preview, published_document, render_document
@@ -14,6 +17,8 @@ from .uploads import BatchError, batch_member_name, read_upload, require_batch_s
 
 
 def _convert_file(path, slot, root, template, template_id=DEFAULT_TEMPLATE_ID, *, source_only=False):
+    if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
+        return original._convert_file(path, slot, root, template)
     with path.open("rb") as stream:
         upload = read_upload(path.name, stream, Settings.load().file_mb)
     folder = root / str(slot)
@@ -26,6 +31,11 @@ def _convert_file(path, slot, root, template, template_id=DEFAULT_TEMPLATE_ID, *
 
 def convert_directory(files, output, template, workers, template_id=DEFAULT_TEMPLATE_ID):
     template_id = canonical_id(template_id)
+    if template_id == DEFAULT_TEMPLATE_ID:
+        try:
+            return original.convert_directory(files, output, template, workers)
+        except OriginalBatchError as exc:
+            raise BatchError(str(exc), exc.status) from exc
     get_template(template_id)
     require_batch_size(files, template_id)
     output = Path(output)
@@ -80,6 +90,6 @@ if __name__ == "__main__":
         _convert_file(Path(path), int(slot), Path(root), Path(template),
                       *[s for s in selection if s != "--source-only"], source_only="--source-only" in selection)
     except Exception as exc:
-        reason = str(exc) if isinstance(exc, BatchError) else f"Conversion failed ({type(exc).__name__})."
+        reason = str(exc) if isinstance(exc, (BatchError, OriginalBatchError)) else f"Conversion failed ({type(exc).__name__})."
         sys.stdout.buffer.write(reason.encode("utf-8"))
         sys.exit(2 if isinstance(exc, BatchError) else 1)

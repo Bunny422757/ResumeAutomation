@@ -175,8 +175,8 @@ class BatchTests(unittest.TestCase):
 
     def test_preview_failure_keeps_generated_word_document(self):
         path = self.root / "coforge.docx"
-        with patch("resume_automation.studio.conversion.render_document", return_value=(path, 2)), patch(
-            "resume_automation.studio.conversion.render_preview", side_effect=RuntimeError("render failed")
+        with patch("resume_automation_template1.studio.conversion.render_document", return_value=(path, 2)), patch(
+            "resume_automation_template1.studio.conversion.render_preview", side_effect=RuntimeError("render failed")
         ):
             result = convert(".pdf", b"pdf", self.root, self.settings.template)
         self.assertEqual(result.document, path)
@@ -233,7 +233,7 @@ class BatchTests(unittest.TestCase):
         with patch("subprocess.Popen", side_effect=launch), patch("subprocess.run"), patch(
             "resume_automation.studio.worker.os.killpg", create=True
         ), patch("resume_automation.studio.conversion.optional_preview", return_value=None), patch(
-            "resume_automation.studio.conversion.extract_source", side_effect=ValueError("Invalid structured response")
+            "resume_automation.template2.conversion.extract_source", side_effect=ValueError("Invalid structured response")
         ):
             self.assertTrue(run_once(self.store))
         self.assertEqual(runs, [("1", False), ("1", True), ("2", False)])

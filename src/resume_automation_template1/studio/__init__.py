@@ -1,0 +1,1 @@
+"""Resume batch application."""

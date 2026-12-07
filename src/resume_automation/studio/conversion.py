@@ -1,16 +1,11 @@
-import logging
 from dataclasses import dataclass
 from pathlib import Path
-from shutil import copyfile
 from tempfile import TemporaryDirectory
 
-import pypdfium2 as pdfium
+from resume_automation_template1.studio import conversion as original
+from resume_automation_template1.studio.uploads import BatchError as OriginalBatchError
 
-from ..extraction import extract_source
-from ..preparation import prepare_resume
 from ..template_registry import DEFAULT_TEMPLATE_ID, canonical_id, get_template
-from .office import writer_export
-from .sources import load_source
 from .uploads import BatchError
 
 
@@ -26,25 +21,10 @@ def published_document(folder):
     return documents[0] if len(documents) == 1 else None
 
 
-def render_preview(document, folder):
-    preview = writer_export(document, folder, "pdf:writer_pdf_Export")
-    with pdfium.PdfDocument(preview) as pdf:
-        if not len(pdf):
-            raise RuntimeError("PDF rendering produced an empty document.")
-    return preview
-
-
 def optional_preview(document, folder):
-    try:
-        # A short Writer profile path also works in deeply nested Windows batch slots.
-        with TemporaryDirectory() as tmp:
-            rendered = render_preview(document, Path(tmp))
-            preview = Path(folder) / rendered.name
-            copyfile(rendered, preview)
-            return preview
-    except Exception as exc:
-        logging.getLogger(__name__).warning("Preview unavailable error_type=%s", type(exc).__name__)
-        return None
+    from ..template2.preview import optional_preview as render
+
+    return render(document, folder)
 
 
 def _render_evidence_document(suffix, content, folder, template_id):
@@ -70,22 +50,26 @@ def _render_evidence_document(suffix, content, folder, template_id):
 def render_document(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID, source_only=False):
     """Extract one upload and publish its Word document, returning the review warning count."""
     layout = get_template(template_id)
+    if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
+        try:
+            return original.render_document(suffix, content, Path(folder), template or layout.master)
+        except OriginalBatchError as exc:
+            raise BatchError(str(exc), exc.status) from exc
     if layout.evidence_mapper:
         return _render_evidence_document(suffix, content, folder, template_id)
 
-    source = load_source(suffix, content)
-    resume, additional_details, warnings = prepare_resume(source, None if source_only else extract_source)
-    document = layout.write(
-        resume,
-        folder,
-        master=template if canonical_id(template_id) == DEFAULT_TEMPLATE_ID else None,
-        additional_details=additional_details,
-    )
-    return document, len(warnings)
+    from ..template2.conversion import render_document as render_universal
+
+    return render_universal(suffix, content, folder, layout, source_only=source_only)
 
 
 def convert(suffix, content, folder, template=None, *, template_id=DEFAULT_TEMPLATE_ID, source_only=False):
     layout = get_template(template_id)
+    if canonical_id(template_id) == DEFAULT_TEMPLATE_ID:
+        try:
+            return original.convert(suffix, content, Path(folder), template or layout.master)
+        except OriginalBatchError as exc:
+            raise BatchError(str(exc), exc.status) from exc
     document, warnings = render_document(suffix, content, folder, template, template_id=template_id,
                                          source_only=source_only)
     if layout.evidence_mapper:

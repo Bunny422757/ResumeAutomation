@@ -66,7 +66,7 @@ def review_correction(state, decision):
 
 
 def publish_pair(layout, payload, folder):
-    from ..studio.conversion import render_preview
+    from .preview import render_preview
 
     folder.mkdir(parents=True, exist_ok=True)
     data = MappedResume.model_validate(payload)

@@ -13,13 +13,12 @@ from docx import Document
 from langgraph.types import Command
 from PIL import Image
 
-from resume_automation.extraction import SourceDocument, extract_source
 from resume_automation.pipeline import build_graph
-from resume_automation.schema import CoforgeResumeSchema
 from resume_automation.studio.app import create_app
 from resume_automation.studio.config import Settings
 from resume_automation.studio.conversion import render_document
 from resume_automation.studio.worker import process_slot
+from resume_automation.template2.extraction import SourceDocument, extract_source
 from resume_automation.template2.mapping import (
     AWARDS,
     CERTS,
@@ -32,6 +31,7 @@ from resume_automation.template2.mapping import (
     map_resume,
     mask,
 )
+from resume_automation.template2.schema import CoforgeResumeSchema
 from resume_automation.template2.source import read_evidence
 from resume_automation.template_registry import TEMPLATE_REGISTRY, get_template
 
@@ -162,7 +162,7 @@ class MappingTests(unittest.TestCase):
 
 
 class PublicationTests(unittest.TestCase):
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
     def test_corrected_structured_response_is_checked_against_original_evidence(self, gateway):
         source = b"Test Candidate\nProfessional Summary\nBuilds tools.\n"
         data = dict(payload(), email=None, phone=None, certifications=[], technical_skills={}, projects=[])
@@ -173,8 +173,8 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(gateway.call_count, 2)
         self.assertIn("Inspect profile_summary", gateway.call_args.args[0])
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
-    def test_combined_domain_never_blocks_or_contaminates_either_master(self, gateway):
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
+    def test_combined_domain_never_blocks_or_contaminates_template_two(self, gateway):
         description = "Bank Data Services exchanged Anti Money Laundering (AML) reports."
         duty = "Checked AML/CTF obligations and AUSTRAC/Regulatory requirements."
         composite = "Bank Data Services; Anti Money Laundering (AML); AML/CTF; AUSTRAC/Regulatory"
@@ -190,18 +190,15 @@ class PublicationTests(unittest.TestCase):
         gateway.return_value = router_json(dict(payload(), projects=projects, email=None, phone=None,
                                                profile_summary=[], certifications=[], technical_skills={}))
         with TemporaryDirectory() as tmp:
-            for template in ("template1", "template2"):
-                with self.subTest(template=template):
-                    path, _ = render_document(".txt", source.encode(), Path(tmp) / template, template_id=template)
-                    text = "\n".join(Document(path).element.body.xpath(".//w:t/text()"))
-                    self.assertIn(description, text)
-                    self.assertIn(duty, text)
-                    self.assertNotIn(composite, text)
-                    if template == "template2":
-                        self.assertIn("Insurance", text)
-        self.assertEqual(gateway.call_count, 2)
+            path, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
+            text = "\n".join(Document(path).element.body.xpath(".//w:t/text()"))
+            self.assertIn(description, text)
+            self.assertIn(duty, text)
+            self.assertNotIn(composite, text)
+            self.assertIn("Insurance", text)
+        self.assertEqual(gateway.call_count, 1)
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
     def test_dated_roles_share_the_employer_header_and_keep_separate_duties(self, gateway):
         doc = Document()
         for line in ("Taylor Example", "Load, performance, and scalability testing.", "REST and SOAP API testing.",
@@ -240,7 +237,7 @@ class PublicationTests(unittest.TestCase):
             self.assertGreater(paragraphs.index("Led quality engineering."), paragraphs.index("Role: Principal Engineer"))
             self.assertLess(paragraphs.index("Led quality engineering."), paragraphs.index("Role: Senior Engineer"))
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
     def test_project_list_under_role_preserves_titles_without_copying_the_employment_dates(self, gateway):
         source = ("Taylor Example\nEngineer | Provider | Jan 2020 – Dec 2022\n- Client: Shop Ltd\n"
                   "Projects:\n- Billing – Replace the ledger\n- Claims – Migrate old records\n"
@@ -263,7 +260,7 @@ class PublicationTests(unittest.TestCase):
         self.assertLess(paragraphs.index("Project 3: Retail – Analyse invoices"),
                         paragraphs.index("Analysed retail invoices."))
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
     def test_client_above_repeated_project_headers_and_year_only_dates(self, gateway):
         source = ("Taylor Example\nExample Bank\nProject: First | Role: Test Lead\nDuration: Year 2019-2020\n"
                   "Project Responsibilities:\n- Built the first suite.\nExample Bank\n"
@@ -283,9 +280,9 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("Duration: Year 2023- 2026", paragraphs)
         self.assertLess(paragraphs.index("Built the second suite."), paragraphs.index("Built the first suite."))
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
     def test_numbered_project_boundaries_dates_and_contributions(self, gateway):
-        from resume_automation.extraction import _repair_pdf_bullet_wraps
+        from resume_automation.template2.extraction import _repair_pdf_bullet_wraps
 
         raw = ("Taylor Example\nEmployment History\nProvider | Jan 2020 - Present\n"
                "PROJECT 1 – Older\nOrganization: Provider\nRole: Engineer\nDuration: Jan 2021 - Dec 2021\n"
@@ -322,7 +319,7 @@ class PublicationTests(unittest.TestCase):
                        duration="Jan 2021 - Dec 2021", responsibilities=["Invented achievement."])
         data = dict(payload(), email=None, phone=None, profile_summary=[], certifications=[],
                     technical_skills={}, projects=[project])
-        with TemporaryDirectory() as tmp, patch("resume_automation.studio.conversion.extract_source",
+        with TemporaryDirectory() as tmp, patch("resume_automation.template2.conversion.extract_source",
                                                 return_value=data):
             root = Path(tmp)
             document, _ = render_document(".txt", source.encode(), root, template_id="template2")
@@ -334,7 +331,7 @@ class PublicationTests(unittest.TestCase):
             path.write_text(source, encoding="utf8")
             graph = build_graph(output_dir=root, extractor=lambda _: data)
             config = {"configurable": {"thread_id": "unsupported"}}
-            self.assertTrue(graph.invoke({"file_path": str(path)}, config)["__interrupt__"])
+            self.assertTrue(graph.invoke({"file_path": str(path), "template_id": "template2"}, config)["__interrupt__"])
             self.assertTrue(graph.invoke(Command(resume={"approved": True}), config)["__interrupt__"])
             self.assertEqual(list(root.glob("**/*.docx")), [document])
 
@@ -441,7 +438,7 @@ class PublicationTests(unittest.TestCase):
                   "Roles & Responsibilities:\n- Built the staging tables.\n"
                   "Project Deliverables:\n- Delivered the release checklist.\n"
                   "Key Contributions:\n- Validated the migration.")
-        with TemporaryDirectory() as tmp, patch("resume_automation.studio.conversion.extract_source",
+        with TemporaryDirectory() as tmp, patch("resume_automation.template2.conversion.extract_source",
                                                 return_value=data):
             path, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2")
             paragraphs = [p.text for p in Document(path).paragraphs]
@@ -450,9 +447,9 @@ class PublicationTests(unittest.TestCase):
                                              "Delivered the release checklist.", "Validated the migration."])
 
     def test_one_through_five_deliver_word_files_even_without_pdf(self):
-        with TemporaryDirectory() as tmp, patch("resume_automation.studio.conversion.extract_source",
+        with TemporaryDirectory() as tmp, patch("resume_automation.template2.conversion.extract_source",
                                                return_value=dict(payload(), projects=[], email=None, phone=None, profile_summary=[], certifications=[])), patch(
-                "resume_automation.studio.conversion.render_preview", side_effect=RuntimeError):
+                "resume_automation.template2.preview.render_preview", side_effect=RuntimeError):
             app = create_app(replace(Settings.load(), directory=Path(tmp)))
             client = app.test_client()
             card = next(t for t in client.get("/api/session").json["templates"] if t["id"] == "template2")
@@ -474,7 +471,7 @@ class PublicationTests(unittest.TestCase):
                         word = Document(BytesIO(client.get(item["download_url"]).data))
                         self.assertIn("TECHNICAL SKILLS", [p.text for p in word.paragraphs])
 
-    @patch("resume_automation.extraction.call_coforge_ai_studio")
+    @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
     def test_distributed_skills_and_project_metadata(self, gateway):
         data = payload()
         data["projects"] = [dict(data["projects"][0], project_title="Warehouse Migration")]
@@ -525,7 +522,7 @@ class PublicationTests(unittest.TestCase):
                 store.renew(batch, lease, 2)
                 self.assertEqual([r["status"] for r in client.get(url).json["progress"]],
                                  ["failed", "processing"])
-                with patch("resume_automation.studio.conversion.extract_source", return_value=dict(
+                with patch("resume_automation.template2.conversion.extract_source", return_value=dict(
                         payload(), full_name="Example Candidate", projects=[], certifications=[], profile_summary=[],
                         technical_skills={}, education=["Bachelor of Science"], email=None, phone=None)):
                     process_slot(store, batch, lease, 2, Path(tmp))

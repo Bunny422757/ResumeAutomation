@@ -17,7 +17,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from lxml import etree
 
-from resume_automation.cli import _source_digest, discover, main, process
+from resume_automation.cli import discover, main, process
 from resume_automation.coverage import source_coverage
 from resume_automation.extraction import SourceDocument, extract_source, load_source_with_docling
 from resume_automation.overviews import sections
@@ -51,12 +51,12 @@ class PipelineTests(unittest.TestCase):
         # Hash every uncompressed part of the pre-refactor DOCX (including media
         # and relationships). ZIP compression can differ between platforms.
         expected = "4f3d7165b6a0b448c95f606c150e14cca096a3f916328a3dc87eb3e9acaa852d"
-        bundled = Path(__file__).resolve().parents[1] / "src/resume_automation/resources/master_template.docx"
+        bundled = Path(__file__).resolve().parents[1] / "src/resume_automation_template1/resources/master_template.docx"
         source = SourceDocument(self.markdown, [])
         graph = build_graph(template_path=bundled, output_dir=self.folder, extractor=lambda _: self.data)
-        with patch("resume_automation.pipeline.load_source_with_docling", return_value=source):
+        with patch("resume_automation_template1.pipeline.load_source_with_docling", return_value=source):
             status = process(graph, self.source, True)
-        with patch("resume_automation.studio.conversion.extract_source", return_value=self.data):
+        with patch("resume_automation_template1.studio.conversion.extract_source", return_value=self.data):
             studio, _ = render_document(".txt", self.markdown.encode(), self.folder, bundled,
                                         template_id="template_1")
         for path in (Path(status.removeprefix("Generated ")), studio):
@@ -69,12 +69,14 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(digest.hexdigest(), expected)
 
     def test_registry_selects_layout_and_isolates_checkpoints(self):
-        renderer = Mock(side_effect=populate_coforge_document)
-        fixture = ResumeTemplate(MASTER, lambda _: "Alternate.docx", renderer)
+        universal = TEMPLATE_REGISTRY["template_2"]
+        renderer = Mock(side_effect=universal.renderer)
+        fixture = ResumeTemplate(universal.master, lambda _: "Alternate.docx", renderer)
         graph = build_graph(output_dir=self.folder, extractor=lambda _: self.data)
         with patch.dict(TEMPLATE_REGISTRY, fixture=fixture):
             default = process(graph, self.source, True)
-            alternate = process(graph, self.source, True, template_id="fixture")
+            with patch("resume_automation.template2.pipeline.load_source_with_docling", return_value=SourceDocument(self.markdown, [])):
+                alternate = process(graph, self.source, True, template_id="fixture")
             self.assertNotEqual(Path(default).parent, Path(alternate).parent)
             self.assertEqual(Path(alternate).name, "Alternate.docx")
             self.assertEqual(process(graph, self.source, template_id="fixture"), alternate)
@@ -120,11 +122,10 @@ class PipelineTests(unittest.TestCase):
 
     @patch("resume_automation.extraction.call_coforge_ai_studio")
     def test_cli_single_document_goes_to_default_output(self, gateway):
-        self.data["confidence_score"] = 0.82
         gateway.return_value = router_json(self.data)
         target = self.folder / "output"
         with patch("resume_automation.cli.OUTPUT_DIR", target), patch.object(
-                sys, "argv", ["batch_run.py", "--inputs", str(self.source)]
+                sys, "argv", ["batch_run.py", "--inputs", str(self.source), "--approve-all"]
         ), redirect_stdout(StringIO()):
             self.assertEqual(main(), 0)
         generated, = target.glob("*/Test Candidate - Engineer.docx")
@@ -227,7 +228,7 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(display_duration(f"{start} to Current"), "Aug 2024 - Present")
 
     @patch("resume_automation.extraction.call_coforge_ai_studio")
-    def test_employment_dates_do_not_replace_missing_client_dates(self, gateway):
+    def test_shared_employment_dates_survive_client_split(self, gateway):
         entries = [("Retail Co", "Built retail dashboards."), ("Bank Co", "Moved historical records."),
                    ("Utility Co", "Designed billing extracts."), ("Retail Co", "Reviewed historical invoices.")]
         self.data["projects"] = [dict(self.data["projects"][0], organization_name=name,
@@ -244,7 +245,8 @@ class PipelineTests(unittest.TestCase):
         doc = Document(populate_coforge_document(data, MASTER, self.folder / "shared-period.docx"))
         self.assertEqual([t.rows[2].cells[1].text for t in doc.tables if len(t.rows) >= 5
                           and t.rows[2].cells[0].text.strip() == "Duration"],
-                         ["Oct 2024 - Feb 2025", "", "", ""])
+                         ["Aug 2024 - Present", "Aug 2024 - Present", "Oct 2024 - Feb 2025",
+                          "Oct 2023 - Jul 2024"])
 
     @patch("resume_automation.extraction.call_coforge_ai_studio")
     def test_source_names_awards_degrees_and_contacts_in_generated_resume(self, gateway):
@@ -256,7 +258,7 @@ class PipelineTests(unittest.TestCase):
         self.data["total_experience"] = "13.5 years"
         gateway.return_value = router_json(self.data)
         source = SourceDocument(
-            "Technical Skills: Python\nProject Title: Project 3\nClient: Citi Bank\nResponsibilities\n"
+            "Project Title: Project 3\nClient: Citi Bank\nResponsibilities\n"
             "- Supported VISA, Mastercard, PULSE and Ethoca.\n"
             "Professional Achievements/Awards\n- Earned the client excellence award.\n"
             "Educational Qualifications\n- MCA (PG)\n- BCA (UG)\n- Class XII", [])
@@ -422,18 +424,24 @@ class PipelineTests(unittest.TestCase):
         source = SourceDocument("Org 3\nProject: ePay 2.0\nOrg 2\nOrg 1\nTitle: Other", [])
         projects = extract_source(source)["projects"]
         self.assertEqual([(p["project_title"], p["descriptive_title"]) for p in projects],
-                         [("ePay 2.0", False), ("", False), ("Other", False)])
+                         [("ePay 2.0", False), ("Customer Billing Platform", True), ("Explicit Name", False)])
 
     @patch("resume_automation.extraction.request_captions")
     @patch("resume_automation.extraction.call_coforge_ai_studio")
-    def test_role_and_tool_titles_remain_empty_without_a_source_title(self, gateway, captions):
+    def test_role_and_tool_titles_receive_project_specific_captions(self, gateway, captions):
         self.data["projects"][0]["project_title"] = "Engineer"
         self.data["projects"][1]["project_title"] = "Python"
         gateway.return_value = router_json(self.data)
+        captions.return_value = ["Customer Records Validation", "Transaction Data Reconciliation"]
         projects = extract_source(SourceDocument(self.markdown, []))["projects"]
-        self.assertEqual([p["project_title"] for p in projects[:2]], ["", ""])
-        self.assertFalse(any(p["descriptive_title"] for p in projects))
-        captions.assert_not_called()
+        self.assertEqual([p["project_title"] for p in projects[:2]], captions.return_value)
+        self.assertTrue(all(p["descriptive_title"] for p in projects[:2]))
+        self.assertEqual([p["organization"] for p in captions.call_args.args[0]], ["Org 3", "Org 2"])
+        captions.return_value = ["Engineer", "Python"]
+        source = SourceDocument(self.markdown, [])
+        result = extract_source(source)
+        self.assertEqual([p["project_title"] for p in result["projects"][:2]], ["", ""])
+        self.assertTrue(source.warnings)
 
     @patch("resume_automation.extraction.call_coforge_ai_studio")
     def test_optional_experience_returns_from_gateway_as_a_list(self, gateway):
@@ -556,13 +564,10 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(main(), 0)
                 return stream.getvalue().strip()
 
-        # Saved manual-review checkpoints remain accessible after unattended conversion became the default.
-        output.mkdir()
-        with SqliteSaver.from_conn_string(str(output / "checkpoints.sqlite")) as saver:
-            thread = process(build_graph(saver, MASTER, output), self.source).split("Review ")[1]
+        thread = run().split("Review ")[1]
         pending = json.loads(run("--show", thread))
         self.assertTrue(any("confidence" in issue for issue in pending["issues"]))
-        self.assertEqual(pending["payload"], CoforgeResumeSchema.model_validate(self.data).model_dump())
+        self.assertEqual(pending["payload"], self.data)
         corrected = self.folder / "corrected.json"
         corrected.write_text(json.dumps(self.data), encoding="utf-8")
         generated = run("--approve", thread, "--corrected", str(corrected))
@@ -699,7 +704,7 @@ class PipelineTests(unittest.TestCase):
         extractor = Mock(return_value=self.data)
         graph = build_graph(template_path=MASTER, output_dir=self.folder, extractor=extractor)
         status = process(graph, self.source, True)
-        key = _source_digest(self.source)
+        key = sha256(b"coforge-v7\0" + self.source.read_bytes()).hexdigest()
         config = {"configurable": {"thread_id": key}}
         graph.update_state(config, {"overviews_checked": False}, as_node="generate")
         self.assertEqual(process(graph, self.source, True), status)
@@ -731,12 +736,10 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([p["description"] for p in result["projects"]], ["Third overview.", "", "First overview."])
 
     def test_bulk_approval_stops_until_omitted_project_is_restored(self):
-        self.data.update(profile_summary=[], certifications=[], technical_skills={}, email=None, phone=None)
-        first = dict(self.data["projects"][0], role="", duration="", responsibilities=[], project_title="")
-        self.data["projects"] = [first]
+        self.data["projects"] = self.data["projects"][:1]
         self.conversion.document.export_to_markdown.return_value = (
-            "Test Candidate\nClient: Org 3\nProject Overview: Claims processing.\n"
-            "Client: Other Client\nProject: Billing\nProject Overview: Billing reconciliation.")
+            "Client: Org 3\nProject Overview: Claims processing.\n"
+            "Client: Other Client\nProject Overview: Billing reconciliation.")
         graph = build_graph(output_dir=self.folder, extractor=lambda _: self.data)
         status = process(graph, self.source, True)
         self.assertTrue(status.startswith("Review "))
@@ -753,7 +756,7 @@ class PipelineTests(unittest.TestCase):
         reviewed["projects"][0]["description"] = "Claims processing."
         result = graph.invoke(Command(resume={"approved": True, "corrected_payload": reviewed}), config)
         doc = Document(result["output_docx_path"])
-        self.assertEqual([t.rows[1].cells[-1].text for t in doc.tables if t.cell(0, 0).text.startswith("Name of the Project")],
+        self.assertEqual([t.rows[1].cells[-1].text for t in doc.tables[3:]],
                          ["Claims processing.", "Billing reconciliation."])
 
     def test_source_list_coverage_restores_missing_items_in_order(self):

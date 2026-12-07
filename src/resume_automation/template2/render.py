@@ -10,9 +10,9 @@ from docx import Document
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
-from ..overviews import RESPONSIBILITIES
-from ..presentation import display_duration, display_resume, project_date_key
 from .mapping import MARK, mask
+from .overviews import RESPONSIBILITIES
+from .presentation import display_duration, display_resume, project_date_key
 
 
 def bullets(key, values):

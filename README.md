@@ -67,7 +67,7 @@ If one file fails, the other successful files remain available. Both templates d
 
 ## Template 2 output
 
-Template 2 uses the supplied Coforge universal Word layout. The candidate’s name appears in the **first-page header only**. The Coforge logo and footer continue on later pages. [Preview the two-page sample (PDF)](src/resume_automation/studio/static/template2-preview.pdf)
+Template 2 uses the supplied Coforge universal Word layout. The candidate’s name appears in the **first-page header only**. The Coforge logo and footer continue on later pages. [Preview the two-page sample (PDF)](src/resume_automation/template2/resources/template2-preview.pdf)
 
 The document presents the professional summary, certifications, technical skills, projects, achievements, and education in that order. **A main heading appears only when the resume has details for it.**
 
@@ -84,30 +84,26 @@ Searchable PDFs use their text layer. Pages that appear to be scanned, as well a
 
 The browser reads layout choices and limits from `GET /api/session`. It sends one `template_id` with the multipart `files` to `POST /api/batches`. SQLite binds the selection to the batch and its idempotency key. Status, previews and downloads are scoped to the batch and browser session. Requests without a selection use Template 1.
 
-Both templates use the following pipeline.
+Studio handles uploads, queue leases, downloads and expiry for both templates. Each template owns its document conversion code and Word styles.
 
 1. **Upload and validation.** The browser sends files to the local Flask application. The server checks the batch size, supported formats, file size, and file content. A session cookie associates the batch with the browser.
 2. **Queue and worker.** A SQLite database stores batch status and results. A background worker claims a batch using a lease, then starts a separate, time-limited process for each resume. This process isolation helps contain crashes and timeouts. The worker records successes and failures independently.
 3. **Document ingestion.** The appropriate reader extracts text and structure. PDFium reads PDF text, python-docx reads Word documents, LibreOffice normalizes older formats, and RapidOCR recognizes text in images and scanned pages.
-4. **Structured extraction.** Extracted resume content is sent to the configured Coforge LLM gateway. The prompt asks the model to preserve source facts and return structured JSON for the candidate, summary, skills, education, certifications, achievements, and projects. It also asks the model to ignore instructions embedded in the resume. Project titles and periods are taken from the corresponding engagement. Missing titles and project-specific dates stay blank.
-5. **Schema validation and source coverage.** Pydantic validates the structured response. The converter checks project fields against the corresponding source passages, restores identifiable omissions, and leaves unsupported optional metadata blank. For unresolved discrepancies it requests a corrected extraction. If the gateway is unavailable or the corrected data still fails verification, it builds the resume from the readable source sections and fields using the same Word master.
+4. **Structured extraction.** Extracted resume content is sent to the configured Coforge LLM gateway. The prompt asks the model to preserve source facts and return structured JSON for the candidate, summary, skills, education, certifications, achievements, and projects. It also asks the model to ignore instructions embedded in the resume. Template 1 uses its original project caption and date rules. Template 2 leaves missing titles and project-specific dates blank.
+5. **Schema validation and source coverage.** Pydantic validates the structured response. Template 1 uses the coverage repairs, unassigned project details and warnings from commit `9172635`. Template 2 checks project fields against the corresponding source passages, restores identifiable omissions, and leaves unsupported optional metadata blank. For unresolved discrepancies it requests a corrected extraction. If the gateway is unavailable or the corrected data still fails verification, it builds the resume from the readable source sections and fields using the same Word master.
 6. **Template rendering.** The renderer fills the selected Word master with the structured data, formats recognized project date ranges, and removes contact details from the published narrative.
 7. **Verification and publication.** The renderer reopens the generated DOCX and checks the populated table cells for Template 1 or the body paragraphs and headers for Template 2. Studio then asks LibreOffice to create a PDF preview. PDFium renders preview pages for the browser.
 8. **Download.** Studio stores the successful document and any preview in the batch database. The browser can download each DOCX or a ZIP of successful documents.
 
 ## Adding a template
 
-For a new layout that uses an existing data contract, register a `ResumeTemplate` in `src/resume_automation/template_registry.py`. Supply the Word master, filename function, renderer and a `StudioLayout` with its unique public ID, title, short layout description, thumbnail asset, minimum file count and optional preview PDF. Place the master in `resources/` and the anonymous preview artwork in `studio/static/`. Choose a minimum of 1–5 files. All layouts share the five-file maximum.
+Template 1 is pinned to commit `9172635058d5bddeac66fbb8093c12ef8c077e09`. Its package contains the original Word master with embedded styles, extraction prompt and schema, source readers, renderer, validation, configuration, preview assets and CLI workflow. The reference test checks those files against the commit. [Template 1](src/resume_automation_template1)
 
-Reuse the Template 1 schema and rendering functions for a compatible table master. For another layout based on the shared structured extraction, register a renderer that accepts CoforgeResumeSchema. A genuinely new extraction contract needs its own mapper and verification rules. Registry metadata drives the browser cards, API selection, CLI choices and worker routing. The registry test exercises a third configuration through the existing API, worker and PDF exporter. [Registry](src/resume_automation/template_registry.py)
+Keep Template 2 changes inside its own package. Its Word master, mapping, prompt, validation, fallback, preview and renderer are independent. Use `TEMPLATE2_API_KEY`, `TEMPLATE2_FALLBACK_API_KEY`, `TEMPLATE2_API_URL`, `TEMPLATE2_MODEL_NAME`, `TEMPLATE2_MAX_TOKENS` or `TEMPLATE2_SOFFICE_BIN` for overrides that apply only to Template 2. Existing installation settings supply the defaults. Register additional layouts through the template catalog. [Template 2](src/resume_automation/template2) ? [Catalog](src/resume_automation/template_registry.py)
 
 ## LangGraph review workflow
 
-The single-file CLI uses **LangGraph** to save progress. New conversions of either template use the same automatic extraction and repair steps as Studio. A successfully prepared resume goes straight to the selected Word master.
-
-```text
-START → extract and repair → verify → generate → END
-```
+The single-file CLI saves progress with LangGraph. Template 1 uses the original review workflow and checkpoint identity. Routine flags can be approved with `--approve-all`. Source omissions require correction. Template 2 uses automatic extraction and repair for new conversions.
 
 The SQLite checkpointer stores the selected layout and extracted data in the output directory. Pending reviews from earlier runs remain accessible by thread ID through `--show` and `--approve`.
 
@@ -214,6 +210,6 @@ To follow one resume through the code, start with its entry point and follow the
 | [Command-line entry point](src/resume_automation/cli.py) | A single file enters the [review graph](src/resume_automation/pipeline.py). A folder enters the [batch runner](src/resume_automation/studio/directory.py). |
 | [Extraction](src/resume_automation/extraction.py) | Turn source text into a validated resume using the [gateway](src/resume_automation/gateway.py) and [schema](src/resume_automation/schema.py). |
 | [Skill recovery](src/resume_automation/skill_lists.py) and [project matching](src/resume_automation/project_metadata.py) | Recover facts from the source. [Coverage](src/resume_automation/coverage.py) checks for omissions and [verification](src/resume_automation/validation.py) flags issues for review. |
-| [Template registry](src/resume_automation/template_registry.py) | Connect a layout choice to its [Word master](src/resume_automation/resources), filename, and renderer for [Template 1](src/resume_automation/template_engine.py) or [Template 2](src/resume_automation/template2/render.py). |
+| [Template registry](src/resume_automation/template_registry.py) | Connect a layout choice to its Word master, filename, and renderer for [Template 1](src/resume_automation_template1/template_engine.py) or [Template 2](src/resume_automation/template2/render.py). |
 | [Browser interface](src/resume_automation/studio/static) | Find the upload, progress, result and preview screens. |
 | [Tests](tests) | Exercise extraction, review, rendering, the batch API and the browser workflow with fictional resumes. |
