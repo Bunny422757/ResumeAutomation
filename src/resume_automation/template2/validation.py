@@ -2,11 +2,13 @@
 
 import re
 
-from .coverage import source_coverage
+from .coverage import compact, source_coverage
+from .mapping import AWARDS, CERTS, EDUCATION, SUMMARY, title_role, valid_name
 from .overviews import NUMBERED_PROJECT
 from .presentation import DATE_RANGE, display_duration
 from .project_metadata import overview_records, project_blocks, structured_header
-from .schema import CoforgeResumeSchema
+from .schema import CoforgeResumeSchema, school_qualification
+from .section_evidence import explicit_sections, field_values
 from .skill_lists import source_skill
 
 
@@ -30,25 +32,46 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
     def check(label, values, evidence=text, *, flags=re.I):
         if not values:
             issues.append(f"Missing {label}.")
+        # Education field separators can be literal pipes, line breaks or table cells.
+        if label == "education":
+            evidence = quote_text(evidence.replace("|", " "))
         for value in values:
-            if not matches(value, evidence, flags):
+            quoted = value.replace("|", " ") if label == "education" else value
+            if not matches(quoted, evidence, flags):
                 issue = f"Inspect {label}: {value!r}."
                 issues.append(issue)
                 if unsupported is not None and value.strip():
                     unsupported.append(issue)
 
-    check("candidate name", [data.full_name])
+    header = [line.strip("# |") for line in (source.text or source.pdf_text).splitlines() if line.strip()][:2]
+    name_evidence = text
+    if (len(header) == 2 and valid_name(header[0]) and
+            (title_role(header[1]) or re.match(r"(?:e-?mail|phone|mobile)\s*:", header[1], re.I))):
+        name_evidence = quote_text(header[0])
+    check("candidate name", [data.full_name], name_evidence)
     for field in ("email", "phone"):
         value = getattr(data, field)
         check(field, [value] if value else [])
-    for field in ("profile_summary", "certifications"):
-        check(field, getattr(data, field))
-    if data.achievements:
-        check("professional achievement", data.achievements)
+    readings = [explicit_sections(reading) for reading in (source.text, source.pdf_text)]
+    for field, heading in (("profile_summary", SUMMARY), ("certifications", CERTS),
+                           ("achievements", AWARDS), ("education", EDUCATION)):
+        sections = [reading[heading] for reading in readings if heading in reading]
+        evidence = "\n".join(quote_text("\n".join(items)) for items in sections) if sections else text
+        values = getattr(data, field)
+        if values or sections or heading in (SUMMARY, CERTS):
+            check(field, values, evidence)
+        if sections:
+            extracted = compact(" ".join(values))
+            for item in sections[0]:
+                if heading == EDUCATION and school_qualification(item):
+                    continue
+                if compact(item) and compact(item) not in extracted:
+                    issue = f"Missing source content in {field}: {item!r}."
+                    issues.append(issue)
+                    if unsupported is not None:
+                        unsupported.append(issue)
     if data.total_experience:
         check("total experience", [data.total_experience])
-    if data.education:
-        check("education", data.education)
     if not data.technical_skills:
         issues.append("Missing technical skills.")
     for category, items in data.technical_skills.items():
@@ -72,7 +95,7 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
         if project.descriptive_title:
             issues.append(f"Confirm descriptive title for {label}: {project.project_title!r}.")
         named = [block for block in (markdown, native) if NUMBERED_PROJECT.match(block)]
-        evidence = "\n".join(quote_text(block) for block in named or [markdown, native])
+        blocks = named or [markdown, native]
         if named:
             periods = {
                 display_duration(value) or quote_text(value).casefold()
@@ -87,25 +110,28 @@ def verify(data: CoforgeResumeSchema, source, coverage=None, *, unsupported=None
                 if unsupported is not None:
                     unsupported.append(issue)
         if record and not named and (record in source.tables or not any(map(structured_header, (native, markdown)))):
-            evidence += "\n" + quote_text(record.text)
+            blocks.append(record.text)
             if record.overview and not project.description:
                 issues.append(f"Explicit overview missing from {label}.")
+        evidence = "\n".join(quote_text(block) for block in blocks)
+        metadata_evidence = "\n".join(quote_text(field_values(block)) for block in blocks)
         if not evidence.strip():
             issues.append(f"Verify which source block belongs to {label}.")
         for field in ("organization_name", "project_title", "role", "duration", "description"):
             if field == "description" and not project.description:
                 continue
-            check(f"{label} {field}", [getattr(project, field)], evidence)
+            field_evidence = evidence if field == "description" else metadata_evidence
+            check(f"{label} {field}", [getattr(project, field)], field_evidence)
         check(f"{label} responsibilities", project.responsibilities, evidence)
-        for field in ("client", "employer", "location", "domain", "environment"):
+        for field in ("client", "employer", "location", "domain", "environment", "project_type"):
             if value := getattr(project, field):
-                if repair_metadata and not matches(value, evidence):
+                if repair_metadata and not matches(value, metadata_evidence):
                     # Explicit source labels were recovered during extraction. An optional
                     # assertion still lacking evidence can be left empty in either master.
                     setattr(project, field, "")
                     issues.append(f"Omitted unverified {label} {field}.")
                     continue
-                check(f"{label} {field}", [value], evidence)
+                check(f"{label} {field}", [value], metadata_evidence)
         for group in project.contribution_groups:
             check(f"{label} contribution group", [group.heading, *group.items], evidence)
     return issues

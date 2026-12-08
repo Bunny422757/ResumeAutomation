@@ -2,11 +2,14 @@
 import re
 from collections import Counter
 
-from .overviews import NUMBERED_PROJECT, RESPONSIBILITIES, sections
-from .presentation import project_date_key
+from .mapping import EDUCATION, SUMMARY
+from .overviews import NUMBERED_PROJECT, PROJECT_LABEL, RESPONSIBILITIES, sections
+from .presentation import DATE_RANGE, display_duration, project_date_key
 from .project_metadata import listed_project, overview_records, project_blocks
 from .schema import CoforgeResumeSchema, school_qualification
+from .section_evidence import employment_periods, explicit_sections
 from .skill_lists import recover_skill_lists, source_skill
+from .summary import summary_items
 
 
 def normalized(value):
@@ -92,12 +95,24 @@ def source_coverage(data, source, *, repair=False, additional_details=None, unre
             else:
                 report(f"Missing {label} from source: {value!r}.")
 
-    degree_heading = r"education(?:al qualifications?)?|academic qualifications?"
-    entries = list(listed_items(source.text, degree_heading)) or listed_items(source.pdf_text, degree_heading)
-    compare_items("degree", data.education, (v for v in entries if not school_qualification(v)))
+    readings = [explicit_sections(text) for text in (source.text, source.pdf_text)]
+    degrees_in_source = readings[0].get(EDUCATION) or readings[1].get(EDUCATION, [])
+    entries = [v for v in degrees_in_source if not school_qualification(v)]
+    section_text = compact(" ".join(entries))
+    if repair and entries and all(compact(item) in section_text for item in data.education):
+        data.education = entries
+    else:
+        compare_items("degree", data.education, entries)
     degrees = {normalized(v).rstrip(".") for v in data.education}
+    summary = next((reading[SUMMARY] for reading in readings if reading.get(SUMMARY)), [])
+    summary = [item for item in summary if normalized(item).rstrip(".") not in degrees]
+    if repair:
+        data.profile_summary = summary_items(data.profile_summary)
+        evidence = compact(" ".join(summary))
+        if summary and all(compact(item) in evidence for item in data.profile_summary):
+            data.profile_summary = summary
+    compare_items("profile summary item", data.profile_summary, summary)
     for label, items, heading in [
-        ("profile summary item", data.profile_summary, r"(?:profile|professional|career|executive) summary"),
         ("professional achievement", data.achievements, r"(?:professional )?(?:achievements?|awards?)(?:\s*(?:[/&]|and)\s*(?:awards?|achievements?))?"),
         ("certification", data.certifications, r"(?:professional |technical )?certifications?"),
     ]:
@@ -134,9 +149,19 @@ def source_coverage(data, source, *, repair=False, additional_details=None, unre
     pdf_blocks = list(project_blocks(data.projects, source.pdf_text))
     expected_titles = Counter()
     for reading in (source.text, source.pdf_text):
-        expected_titles |= Counter(normalized(m[1]) for line in reading.splitlines()
-                                   if (m := NUMBERED_PROJECT.match(line.replace("**", "").strip("#| "))))
+        for pattern in (NUMBERED_PROJECT, PROJECT_LABEL):
+            for_title = (line.replace("**", "").strip("#| ") for line in reading.splitlines())
+            # A pipe after "Project" can introduce adjacent column headings.
+            expected_titles |= Counter(normalized(m[1]) for line in for_title if (m := pattern.match(line))
+                                       and (pattern is NUMBERED_PROJECT or ":" in line[:m.start(1)]))
     titles = Counter(normalized(p.project_title) for p in data.projects)
+    employment = Counter(employment_periods(source.text or source.pdf_text))
+    if repair:
+        data.employment_history = bool(employment)
+    if employment and not any(p.project_title for p in data.projects):
+        extracted = Counter((p.role.casefold(), display_duration(p.duration)) for p in data.projects)
+        for role, period in employment - extracted:
+            report(f"Match the source employment entry for {role!r}, {period}.")
     for title, count in expected_titles.items():
         if titles[title] != count:
             report(f"Match the {count} source project heading(s) named {title!r}.")
@@ -167,11 +192,20 @@ def source_coverage(data, source, *, repair=False, additional_details=None, unre
                     if additional_details is not None:
                         additional_details.extend(f"{field.replace('_', ' ').capitalize()}: {v}" for v in sorted(values))
         named_block = next((b for b in (pdf_block, text_block)
-                            if NUMBERED_PROJECT.match(b) or listed_project(b, project.project_title)), "")
+                            if NUMBERED_PROJECT.match(b) or listed_project(b, project.project_title)
+                            or (source.tables and PROJECT_LABEL.match(b))), "")
         duties = list(listed_items(named_block or (record.text if record else ""), RESPONSIBILITIES))
         if repair and named_block and duties:
             project.responsibilities[:] = duties
             project.contribution_groups.clear()
+        if not duties and not project.project_title:
+            rows = block.splitlines()
+            for index, row in enumerate(rows):
+                if "|" in row and DATE_RANGE.search(row) and project.role and normalized(project.role) in normalized(row):
+                    body = rows[index + 1:]
+                    if body and all(re.match(r"^[-•*]\s+", entry) for entry in body):
+                        duties = [entry[2:].strip() for entry in body]
+                    break
         compare_items(f"project {i} responsibility", project.responsibilities,
                       duties or listed_items(block, RESPONSIBILITIES))
 

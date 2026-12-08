@@ -1,13 +1,9 @@
 import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
-
-def school_qualification(value: str) -> bool:
-    return bool(re.search(
-        r"\b(?:high school|higher secondary|senior secondary|secondary school|matriculation|"
-        r"intermediate|SSC|SSLC|HSC|CBSE|ICSE|(?:10th|12th)(?:\s+(?:grade|standard))?|"
-        r"(?:class|grade|standard)\s+(?:10|12|X|XII))\b", value, re.I))
+from .education import education_entries, school_qualification
 
 
 class Contract(BaseModel):
@@ -26,6 +22,7 @@ class ProjectBlock(Contract):
     location: str = ""
     domain: str = ""
     environment: str = ""
+    project_type: str = ""
     contribution_groups: list[ContributionGroup] = Field(default_factory=list)
     project_title: str
     descriptive_title: bool = Field(default=False, description="True when the title is a descriptive caption rather than an explicit project name")
@@ -46,12 +43,14 @@ class ProjectBlock(Contract):
 
 class CoforgeResumeSchema(Contract):
     full_name: str
+    # Derived from the source headings during preparation, including for saved jobs.
+    employment_history: SkipJsonSchema[bool] = False
     private_names: list[str] = Field(default_factory=list, description="Legacy organization aliases, retained for saved payload compatibility")
     email: str | None = None
     phone: str | None = None
     profile_summary: list[str]
     technical_skills: dict[str, list[str]]
-    education: list[str] = Field(default_factory=list, description="Candidate degrees, institutions, and graduation years extracted verbatim from source")
+    education: list[str] = Field(default_factory=list, description="One entry per qualification with its institution, dates and grades from the source")
     achievements: list[str] = Field(default_factory=list, description="Professional achievements and awards in source order")
     total_experience: str = Field(default="", description="Explicit total professional experience, including its units")
     certifications: list[str] = Field(default_factory=list)
@@ -64,11 +63,12 @@ class CoforgeResumeSchema(Contract):
         def key(value: str) -> str:
             return " ".join(value.casefold().split()).rstrip(".")
 
-        education = {key(value) for value in self.education}
+        grouped = education_entries(self.education)
+        education = {key(value) for value in (*self.education, *grouped)}
         if education:
             self.profile_summary = [item for item in self.profile_summary if key(item) not in education]
             self.certifications = [item for item in self.certifications if key(item) not in education]
-        self.education = [item for item in self.education if not school_qualification(item)]
+        self.education = [item for item in grouped if not school_qualification(item)]
         return self
 
     @field_validator("technical_skills")
@@ -80,8 +80,9 @@ class CoforgeResumeSchema(Contract):
         for category, entries in categories.items():
             for entry in entries:
                 for item in split_skills(entry):
+                    item = item.removesuffix(".").strip()
                     key = item.casefold()
-                    if key in seen or key in SOFT_SKILLS or re.match(
+                    if not key or key in seen or key in SOFT_SKILLS or re.match(
                         r"^(?:experienced in|proficient in|strong knowledge of|responsible for|ability to)\b", key
                     ):
                         continue
@@ -103,7 +104,7 @@ def split_skills(value: str):
             depth += 1
         elif char in ")]":
             depth = max(0, depth - 1)
-        elif not depth and char in ",;\n":
+        elif not depth and char in ",;•\n":
             item = value[start:index].strip(" \u2022\t")
             if item:
                 yield item

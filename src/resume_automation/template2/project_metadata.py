@@ -2,10 +2,16 @@
 
 import re
 
-from .overviews import NUMBERED_PROJECT, RESPONSIBILITIES, SECTION_END, Section, match_sections, sections
+from .overviews import (
+    NUMBERED_PROJECT,
+    PROJECT_LABEL,
+    RESPONSIBILITIES,
+    SECTION_END,
+    Section,
+    match_sections,
+    sections,
+)
 from .presentation import DATE_RANGE, display_duration
-
-_PROJECT_LABEL = re.compile(r"^(?:project(?: name| title)?|name of the project)\s*[:|]\s*([^|]+)", re.I)
 
 
 def _key(value):
@@ -36,7 +42,7 @@ def listed_project(block, title):
 
 def structured_header(block):
     for line in block.splitlines()[:4]:
-        if NUMBERED_PROJECT.match(line) or _PROJECT_LABEL.match(line):
+        if NUMBERED_PROJECT.match(line) or PROJECT_LABEL.match(line):
             return True
         if ("|" in line or "\t" in line) and DATE_RANGE.search(line):
             return True
@@ -50,7 +56,7 @@ def _layout_blocks(projects, lines):
     parents = {}
     parent = ""
     for i, line in enumerate(lines):
-        title = NUMBERED_PROJECT.match(line) or _PROJECT_LABEL.match(line)
+        title = NUMBERED_PROJECT.match(line) or PROJECT_LABEL.match(line)
         if title:
             titles[i] = _key(title[1])
         elif SECTION_END.fullmatch(line) or line.casefold() == "experience":
@@ -362,7 +368,7 @@ def recover_project_metadata(resume, source):
             project.descriptive_title = False
         for block in blocks:
             header = block.splitlines()
-            if not any(_PROJECT_LABEL.match(line) for line in header[:3]):
+            if not any(PROJECT_LABEL.match(line) for line in header[:3]):
                 continue
             if (len(header) >= 3 and _key(header[1]) == _key(project.role) and project.location
                     and _key(header[0]).endswith(", " + _key(project.location))):
@@ -384,7 +390,8 @@ def recover_project_metadata(resume, source):
             ("role", r"(?:candidate |project )?role|position|designation"),
             ("location", r"(?:project )?location"),
             ("domain", r"(?:business )?domain|industry"),
-            ("environment", r"(?:project )?environment|tech(?:nology)? stack|testing approach"),
+            ("environment", r"(?:project )?environment|tech(?:nology)? stack|technolog(?:y|ies)|testing approach"),
+            ("project_type", r"project type"),
         ):
             values = {
                 value.strip()

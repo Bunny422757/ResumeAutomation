@@ -13,6 +13,7 @@ from docx.text.paragraph import Paragraph
 from .mapping import MARK, mask
 from .overviews import RESPONSIBILITIES
 from .presentation import display_duration, display_resume, project_date_key
+from .summary import summary_items
 
 
 def bullets(key, values):
@@ -37,7 +38,7 @@ def project_contributions(project):
     return items
 
 
-def project_entries(projects, additional_details):
+def project_entries(projects, additional_details, *, employment=False):
     entries = bullets("project_1_contribution_1", additional_details)
     number = 0
     for project in sorted(projects, key=lambda p: project_date_key(p.duration), reverse=True):
@@ -52,9 +53,16 @@ def project_entries(projects, additional_details):
         if not (title or description or duties or any(value for _, value in fields)):
             continue
         number += 1
-        entries.append(("project_1_name", f"Project {number}: ", title))
-        entries.extend(("project_1_" + label.lower(), label + ": ", value) for label, value in fields)
-        entries.append(("project_1_description", "Project Description: ", description))
+        if employment:
+            entries.append(("project_1_name", "Organization: ", mask(employer)))
+        else:
+            entries.append(("project_1_name", f"Project {number}: ", title))
+        entries.extend(("project_1_" + label.lower(), label + ": ", value) for label, value in fields
+                       if not employment or (value and label != "Organization"))
+        if project.project_type:
+            entries.append(("project_1_domain", "Project Type: ", mask(project.project_type)))
+        if description or not employment:
+            entries.append(("project_1_description", "Project Description: ", description))
         if duties:
             entries.append(("Key Contributions:",))
             entries.extend(duties)
@@ -98,19 +106,13 @@ def write_document(data, template_path, output_path, *, additional_details=()):
                 run.text = value
         expected.append((paragraph.style.name, "".join(parts) if parts else key))
 
-    def section(title, entries):
+    def section(title, entries, *heading):
         if entries:
-            emit(title)
+            emit(title, *heading)
             for entry in entries:
                 emit(*entry)
 
-    summary = " ".join(filter(None, map(mask, resume.profile_summary)))
-    experience = mask(resume.total_experience)
-    if experience and experience.casefold() not in summary.casefold():
-        summary = " ".join(filter(None, (summary, "Total experience: " + experience)))
-    if summary:
-        emit("Professional Summary:")
-        emit("professional_summary", summary)
+    section("Professional Summary:", bullets("professional_summary", summary_items(resume.profile_summary)))
 
     section("CERTIFICATIONS", bullets("certification_1", resume.certifications))
     skill_entries = []
@@ -119,7 +121,13 @@ def write_document(data, template_path, output_path, *, additional_details=()):
         if values:
             skill_entries.append(("skill_1_category", mask(category) or "Technical Skills", ": ", values))
     section("TECHNICAL SKILLS", skill_entries)
-    section("Projects Details:", project_entries(resume.projects, additional_details))
+    employment = resume.employment_history and bool(resume.projects) and all(
+        p.employer and p.role and p.duration and not (p.project_title or p.project_type) for p in resume.projects)
+    work = project_entries(resume.projects, additional_details, employment=employment)
+    if employment:
+        section("Projects Details:", work, "Professional Experience:")
+    else:
+        section("Projects Details:", work)
     section("KEY ACHIEVEMENTS", bullets("achievement_1", resume.achievements))
     section("Education:", bullets("education_1", resume.education))
 

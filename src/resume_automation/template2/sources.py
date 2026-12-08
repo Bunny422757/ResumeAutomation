@@ -1,5 +1,6 @@
 """Read structured Word content, native PDF text, or locally OCR scanned pages."""
 
+import re
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,25 +15,54 @@ from PIL import Image
 
 from ..studio.uploads import BatchError, decode_text
 from .config import TEXT_FORMATS, WRITER_FORMATS
-from .extraction import SourceDocument, _repair_pdf_bullet_wraps, join_pdf_pages
+from .extraction import SourceDocument, _repair_pdf_bullet_wraps, join_pdf_pages, pdf_page_text
+from .mapping import EDUCATION, SUMMARY
 from .ocr import MAX_PIXELS, ocr
 from .office import writer_export
-from .overviews import word_sections
+from .overviews import RESPONSIBILITIES, word_sections
+from .section_evidence import field_pairs, include_profile_introduction, section_heading
 
 MAX_PAGES = 60
 MAX_CHARS = 120_000
 
 
+def word_table_lines(table):
+    section = ""
+    for row in table.rows:
+        cells = ["\n".join(word_lines(_Cell(cell, table))).strip() for cell in row._tr.tc_lst]
+        if len(cells) == 1:
+            section = section_heading(cells[0].split("\n", 1)[0].rstrip(":"))
+        label = cells[0].rstrip(" :") if cells else ""
+        if len(cells) == 2 and re.fullmatch(RESPONSIBILITIES, label, re.I):
+            yield label + ":"
+            for line in cells[1].splitlines():
+                if line.strip():
+                    yield "- " + re.sub(r"^(?:[-*•▪●]\s+)", "", line.strip())
+        elif len(cells) > 2 and (pairs := field_pairs(cells)):
+            for label, value in pairs:
+                yield f"{label} | {value}"
+        elif section == EDUCATION and len(cells) > 1:
+            yield " | ".join(line.strip() for cell in cells for line in cell.splitlines() if line.strip())
+        else:
+            yield " | ".join(cells)
+
+
 def word_lines(container):
+    section = ""
     for block in container.iter_inner_content():
         if isinstance(block, Paragraph):
             text = block.text
+            heading = section_heading(text.partition(":")[0].strip())
+            if heading:
+                section = heading
+            elif section == SUMMARY or (not section and not isinstance(container, _Cell)):
+                # A Word paragraph is a source boundary. A line break within it is a wrap.
+                yield ""
             if text and (block._p.xpath("./w:pPr/w:numPr") or block.style.name.startswith("List Bullet")):
                 text = "- " + text
             yield text
         elif isinstance(block, Table):
-            for row in block.rows:
-                yield " | ".join("\n".join(word_lines(_Cell(cell, block))) for cell in row._tr.tc_lst)
+            yield from word_table_lines(block)
 
 
 def read_word(content, capture=None):
@@ -81,13 +111,13 @@ def read_pdf(content, capture=None):
                     finally:
                         bitmap.close()
                     scanned = True
-                pages.append(text)
+                pages.append(_repair_pdf_bullet_wraps(text) if use_ocr else pdf_page_text(page, len(pages) + 1, text))
                 if capture:
                     capture(page, len(pages), text, use_ocr)
             finally:
                 page.close()
     return SourceDocument(
-        _repair_pdf_bullet_wraps(join_pdf_pages(pages)),
+        join_pdf_pages(pages),
         ["Review text recognized from scans."] if scanned else [],
     )
 
@@ -142,4 +172,5 @@ def load_source(suffix, content, *, capture_pdf=None, capture_word=None):
         raise BatchError("No readable text was found. Supply a searchable PDF, DOCX or clearer scan.")
     if len(source.text) > MAX_CHARS:
         raise BatchError("The resume exceeds the supported text length.")
+    source.text = include_profile_introduction(source.text)
     return source

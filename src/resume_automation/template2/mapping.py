@@ -23,10 +23,10 @@ ALIASES = {
     CERTS: r"(?:professional |technical )?certifications?|certificates?|licenses and certifications",
     SKILLS: r"(?:(?:core|technical|key|professional) )*(?:skills|competencies|expertise)"
     r"(?: (?:and|&) (?:tools|technologies))?|tools (?:and|&) technologies|core .+ expertise",
-    JOBS: r"(?:(?:professional|work|employment|career) )?(?:experience|history)|employment",
+    JOBS: r"(?:(?:professional|work|employment|career|organi[sz]ational) )?(?:experience|history)|employment",
     PROJECTS: r"(?:(?:key|academic|selected|personal) )?projects?(?: (?:details|experience|portfolio))?"
     r"|experience profile|(?:master['’]s |academic )?dissertation",
-    AWARDS: r"(?:(?:key|engineering|professional) )*(?:achievements?|awards?|recognition)"
+    AWARDS: r"(?:(?:key|engineering|professional) )*(?:achievements?|awards?|recognition|accomplishments?)"
     r"(?: (?:and|&) (?:achievements?|awards?|recognition))?",
     EDUCATION: r"education(?:al)?(?: (?:background|qualifications?|details))?|academic qualifications?",
 }
@@ -47,8 +47,8 @@ ROLE = re.compile(
 )
 META = re.compile(
     r"^(?:#\d+\s+)?(employer|organi[sz]ation|company|client(?: name)?|role|designation|"
-    r"location|period|duration(?: in project)?|project duration|dates|industry|domain|"
-    r"environment|technologies(?: & tools)?|module|team size|testing approach|project type)"
+    r"position|location|period|duration(?: in project)?|project duration|dates|industry|domain|"
+    r"environment|technology|technologies(?: & tools)?|module|team size|testing approach|project type)"
     r"\s*[:–—-]\s*(.*)$",
     re.I,
 )
@@ -78,6 +78,8 @@ LABELS = {
     "designation": "Role",
     "industry": "Domain",
     "technologies": "Environment",
+    "technology": "Environment",
+    "position": "Role",
     "duration in project": "Duration",
     "project duration": "Duration",
     "period": "Duration",

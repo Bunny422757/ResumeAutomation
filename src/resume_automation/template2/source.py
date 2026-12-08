@@ -99,6 +99,24 @@ def word_evidence(doc, lines):
     return items
 
 
+def line_text(tp, chars, size):
+    text = "".join(c for _, c in chars).strip()
+    # In tracked display capitals PDFium inserts zero-width spaces between glyphs.
+    # Retain physical spaces and the larger advances that delimit actual words.
+    if text.isupper() and len(re.findall(r"\b[A-Z]\b", text)) >= 3:
+        letters = []
+        for offset, (index, char) in enumerate(chars):
+            if (char == " " and 0 < offset < len(chars) - 1 and chars[offset - 1][1].isalpha()
+                    and chars[offset + 1][1].isalpha() and pdfium.raw.FPDFText_IsGenerated(tp, index)):
+                gap = tp.get_charbox(chars[offset + 1][0])[0] - tp.get_charbox(index)[2]
+                if gap < size * 0.17:
+                    continue
+            letters.append(char)
+        text = "".join(letters).strip()
+    text = text.replace("\ufffe", "-").replace("\x02", "-")
+    return re.sub(r"[\x00-\x08\x0b-\x1f\ud800-\udfff]", "", text)
+
+
 def positioned_lines(page, number):
     records = []
     tp = page.get_textpage()
@@ -106,10 +124,11 @@ def positioned_lines(page, number):
         # PDFium's character index includes generated spaces and CR/LF. Use its
         # own Unicode indices for geometry, including missing or ligature glyphs.
         chars = []
-        for i in range(tp.count_chars()):
+        count = tp.count_chars()
+        for i in range(count):
             cp = pdfium.raw.FPDFText_GetUnicode(tp, i)
             c = chr(cp) if cp and cp <= 0x10FFFF else ""
-            if c not in ("\r", "\n") and i + 1 < tp.count_chars():
+            if c not in ("\r", "\n") and i + 1 < count:
                 chars.append((i, c))
                 continue
             if c not in ("\r", "\n"):
@@ -124,11 +143,10 @@ def positioned_lines(page, number):
                 flags = c_int()
                 pdfium.raw.FPDFText_GetFontInfo(tp, letter, face, len(face), byref(flags))
                 font = face.value.decode("ascii", errors="ignore")
-                txt = "".join(v for _, v in chars).strip().replace("\ufffe", "-").replace("\x02", "-")
-                txt = re.sub(r"[\x00-\x08\x0b-\x1f\ud800-\udfff]", "", txt)
+                size = pdfium.raw.FPDFText_GetFontSize(tp, letter)
                 item = Evidence(
                     ref=f"page {number}/chars {a}-{b}",
-                    text=txt,
+                    text=line_text(tp, chars, size),
                     soft=True,
                     strong="bold" in font.lower(),
                 )
@@ -138,7 +156,7 @@ def positioned_lines(page, number):
                         tp.get_charbox(a)[0],
                         tp.get_charbox(b)[2],
                         box[1],
-                        pdfium.raw.FPDFText_GetFontSize(tp, letter),
+                        size,
                         number,
                     )
                 )

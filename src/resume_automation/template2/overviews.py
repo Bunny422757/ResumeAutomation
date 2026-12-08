@@ -12,10 +12,11 @@ RESPONSIBILITIES = (
     r"(?:(?:(?:roles?|duties)\s*(?:&|and)\s*)?responsibilities|duties|contributions?|tasks?|deliverables?)"
 )
 NUMBERED_PROJECT = re.compile(r"^project[ \t]*#?[ \t]*\d+[ \t]*[:|–—-][ \t]*(\S[^\n]*)", re.I)
+PROJECT_LABEL = re.compile(r"^(?:project(?: name| title)?|name of the project)\s*[:|]\s*([^|]+)", re.I)
 SECTION_END = re.compile(
-    r"(?:additional(?: [\w&/-]+)* experience|(?:professional|work) experience|employment history|"
+    r"(?:additional(?: [\w&/-]+)* experience|(?:professional|work|organi[sz]ational) experience|employment history|"
     r"education(?:al qualifications?)?|(?:professional )?certifications?|"
-    r"(?:professional |key )?achievements|technical skills|references)\s*:?", re.I)
+    r"(?:professional |key )?(?:achievements|awards|accomplishments)|core competencies|technical skills|references)\s*:?", re.I)
 _IDENTITY = re.compile(
     r"^(client(?: name)?|customer(?: name)?|organi[sz]ation(?: name)?|name of the project|"
     r"project(?: name| title|\s*#?\d+)?)\s*[:|]\s*(.+)", re.I)

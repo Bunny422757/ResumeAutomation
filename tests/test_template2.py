@@ -162,6 +162,274 @@ class MappingTests(unittest.TestCase):
 
 
 class PublicationTests(unittest.TestCase):
+    def test_source_table_restores_two_qualifications_combined_by_gateway(self):
+        doc = Document()
+        doc.add_paragraph("Taylor Example")
+        doc.add_heading("Academic Qualifications")
+        table = doc.add_table(rows=0, cols=3)
+        rows = [("Qualification", "Institution", "Year"), ("BSc", "First University", "2019"),
+                ("MSc", "Second University", "2022")]
+        for row in rows:
+            for cell, value in zip(table.add_row().cells, row):
+                cell.text = value
+        expected = [" | ".join(row) for row in rows[1:]]
+        source = BytesIO()
+        doc.save(source)
+        model = dict(payload(), full_name="Taylor Example", projects=[], email=None, phone=None,
+                     certifications=[], technical_skills={}, profile_summary=[], education=[" | ".join(expected)])
+        with TemporaryDirectory() as tmp, patch("resume_automation.template2.extraction.call_coforge_ai_studio",
+                                               return_value=router_json(model)) as gateway:
+            path, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2")
+            self.assertEqual([p.text for p in Document(path).paragraphs], ["Education:", *expected])
+            self.assertEqual(gateway.call_count, 1)
+
+    def test_education_keeps_continuations_with_each_qualification(self):
+        first = "B.Tech – Electronics & Communication Engineering (ECE): Example College, Ongole"
+        second = "Master of Science in Computing"
+        rows = [first + " |", "2017–2021 | 8.583 CGPA", second, "Example University",
+                "2021–2023", "GPA: 3.8/4", "Class XII", "2015–2017 | 92%"]
+        doc = Document()
+        for line in ["Taylor Example", "Education", *rows]:
+            doc.add_paragraph(line)
+        source = BytesIO()
+        doc.save(source)
+        expected = [first + " | 2017–2021 | 8.583 CGPA",
+                    second + " | Example University | 2021–2023 | GPA: 3.8/4"]
+        model = dict(payload(), full_name="Taylor Example", projects=[], email=None, phone=None,
+                     certifications=[], technical_skills={}, profile_summary=[], education=rows[:5])
+        with TemporaryDirectory() as tmp:
+            for source_only in (True, False):
+                with self.subTest(source_only=source_only), patch(
+                        "resume_automation.template2.extraction.call_coforge_ai_studio",
+                        return_value=router_json(model)) as gateway:
+                    path, _ = render_document(".docx", source.getvalue(), Path(tmp), template_id="template2",
+                                              source_only=source_only)
+                    paragraphs = Document(path).paragraphs
+                    self.assertEqual([p.text for p in paragraphs], ["Education:", *expected])
+                    self.assertEqual([p.style.name for p in paragraphs[1:]], ["Coforge Bullet"] * 2)
+                    self.assertEqual(gateway.call_count, int(not source_only))
+
+    def test_numbered_clients_keep_modules_with_their_engagement_and_in_skills(self):
+        source = ("Taylor Example\nTechnical Skills\nERP Modules: MM\nProject Experience\n"
+                  "Test Manager | Example Systems\n#1 Client – First Ltd | Module – SAP MM, SAP SD\n"
+                  "Jan 2022 to Mar 2023\n- Reviewed inventory.\n"
+                  "Test Lead | Another Company\n#2 Client – {Second Ltd} I Module – SAP S4 Hana MM\n"
+                  "Apr 2023 to May 2024\n- Verified reports using HP Quality Center (ALM) and logged defects.")
+        with TemporaryDirectory() as tmp:
+            path, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2", source_only=True)
+            paragraphs = [p.text for p in Document(path).paragraphs]
+            start = paragraphs.index("TECHNICAL SKILLS") + 1
+            end = paragraphs.index("Projects Details:", start)
+            self.assertCountEqual(paragraphs[start:end], [
+                "Modules & Products: SAP S4 Hana MM, SAP SD", "Tools & Technologies: HP Quality Center (ALM)",
+            ])
+            self.assertEqual([p for p in paragraphs if p.startswith("Client:")],
+                             ["Client: Second Ltd", "Client: First Ltd"])
+            self.assertIn("Environment: SAP S4 Hana MM", paragraphs)
+            self.assertIn("Environment: SAP MM, SAP SD", paragraphs)
+
+    def test_skills_from_separate_lists_project_fields_tables_and_prose(self):
+        source = ("Taylor Example\nProfile Summary\nAutomated imports using DuckDB and Polars.\n"
+                  "Key Responsibilities\nTest Management Tools | Zephyr, Jira.\n"
+                  "Key Skills & Tools\n- Playwright, JIRA.\n- ERP Modules knowledge: Billing, Inventory.\n"
+                  "- Experience with Public Cloud (Service A) or Private Cloud (Service B).\n"
+                  "- Understanding of iterative delivery methodology.\n- Strong analytical, coordination, and communication skills.\n"
+                  "Technical Skills\nProgramming Languages | Databases\nGo | PostgreSQL\n"
+                  "Project Experience\nClient: Example Company | Module – Treasury, Billing.\n"
+                  "Client | Second Company | Build Tools | Gradle\n"
+                  "- Executed user acceptance testing (UAT).\n- Maintained the Arrow connector.\n"
+                  "Interpersonal Skills\nPublic speaking")
+        with TemporaryDirectory() as tmp:
+            for source_only in (True, False):
+                # In the second run an unrelated identity mismatch forces local recovery.
+                model = dict(payload(), full_name="Wrong Name", projects=[], profile_summary=[], certifications=[],
+                             technical_skills={"Data Integration": ["Arrow", "InventedTool"]})
+                with self.subTest(source_only=source_only), patch("resume_automation.template2.conversion.extract_source",
+                                                                 return_value=model):
+                    document, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2",
+                                                  source_only=source_only)
+                    lines = [p.text for p in Document(document).paragraphs]
+                    start = lines.index("TECHNICAL SKILLS") + 1
+                    end = lines.index("Projects Details:", start)
+                    expected = ["Test Management Tools: Zephyr, Jira", "Tools & Technologies: Playwright, DuckDB, Polars",
+                                "Modules & Products: Billing, Inventory, Treasury",
+                                "Platforms: Public Cloud (Service A), Private Cloud (Service B)",
+                                "Methodologies & Frameworks: iterative delivery methodology",
+                                "Programming Languages: Go", "Databases: PostgreSQL", "Build Tools: Gradle",
+                                "Testing Methods: user acceptance testing (UAT)"]
+                    if not source_only:
+                        expected.append("Data Integration: Arrow")
+                    self.assertCountEqual(lines[start:end], expected)
+
+    def test_plain_text_summary_joins_wraps_and_preserves_sentence_boundaries(self):
+        source = ("Morgan Blake\nProfile Summary\nBuilds integrations for\nBanking Operations"
+                  "\n\nSupports releases\n- Reviews changes across\nmultiple teams"
+                  "\nCertifications\nSystems Certificate")
+        with TemporaryDirectory() as tmp:
+            path, _ = render_document(".txt", source.encode(), Path(tmp), template_id="template2", source_only=True)
+            lines = [p.text for p in Document(path).paragraphs]
+        self.assertEqual(lines, ["Professional Summary:", "Builds integrations for Banking Operations",
+                                 "Supports releases", "Reviews changes across multiple teams",
+                                 "CERTIFICATIONS", "Systems Certificate"])
+
+    def test_summary_list_formats_and_sentences_render_as_word_bullets(self):
+        data = dict(payload(), profile_summary=[
+            "Career Objective", "Professional Summary: Builds tools. Tests APIs.", "Sr.",
+            "Worked as a Sr.", "Performance Lead.",
+            "1) Builds Connect-REST\nintegrations\n2. Reviews releases.", "• Supports Pega 8.3 • Mentors developers",
+        ], total_experience="5 years")
+        layout = get_template("template2")
+        with TemporaryDirectory() as tmp:
+            doc = Document(layout.write(CoforgeResumeSchema.model_validate(data), Path(tmp)))
+        lines = [p.text for p in doc.paragraphs]
+        end = lines.index("CERTIFICATIONS")
+        self.assertEqual(lines[:end], ["Professional Summary:", "Builds tools.", "Tests APIs.",
+                                      "Worked as a Sr. Performance Lead.", "Builds Connect-REST integrations",
+                                      "Reviews releases.", "Supports Pega 8.3", "Mentors developers"])
+        for paragraph in doc.paragraphs[1:end]:
+            self.assertTrue(paragraph._p.xpath("./w:pPr/w:numPr/w:numId"))
+            self.assertFalse(paragraph._p.xpath(".//w:br"))
+
+    def test_unheaded_intro_and_unpunctuated_word_paragraphs(self):
+        from resume_automation.template2.preparation import prepare_resume
+        from resume_automation.template2.sources import load_source
+
+        intro = ("Morgan Blake\nTechnical Lead\nBuilds integrations for\nbanking teams. Tests releases.\n"
+                 "- Maintains APIs\n- Reviews changes\nSkills\nTools: Jira")
+        resume, _, _ = prepare_resume(load_source(".txt", intro.encode()), None)
+        self.assertEqual(resume.profile_summary, ["Builds integrations for banking teams.", "Tests releases.",
+                                                  "Maintains APIs", "Reviews changes"])
+
+        doc = Document()
+        for line in ("Morgan Blake", "Career Objective", "Builds tools for\nbanking teams", "Reviews releases",
+                     "Tools: Jira, Rally"):
+            doc.add_paragraph(line)
+        upload = BytesIO()
+        doc.save(upload)
+        source = load_source(".docx", upload.getvalue())
+        # A model can return both valid quotes in reverse order. The Word paragraphs establish their order.
+        extracted = dict(payload(), full_name="Morgan Blake", profile_summary=["Reviews releases", "Builds tools for banking teams"],
+                         projects=[], technical_skills={}, email=None, phone=None, certifications=[])
+        for extractor in (None, lambda _: extracted):
+            resume, _, _ = prepare_resume(source, extractor)
+            self.assertEqual(resume.profile_summary, ["Builds tools for banking teams", "Reviews releases"])
+
+    def test_layered_pdf_keeps_identity_profile_and_other_sections_in_reading_order(self):
+        # This PDF paints its name and role last, with tracked capitals and a wrapped introduction.
+        source = (Path(__file__).parent / "fixtures/layered-profile.pdf").read_bytes()
+        summary = ["Focused on building accessible applications and improving services for banking teams.",
+                   "Designed reusable workflows for finance teams.", "Maintained Connect-REST integrations."]
+        certs = ["Systems Certificate", "Platform Certificate"]
+        projects = [dict(organization_name=employer, employer=employer, role=role, duration=period,
+                         project_title="", description="", descriptive_title=False, responsibilities=[])
+                    for employer, role, period in [("Example Bank", "Associate Consultant", "Jan 2023 - Present"),
+                                                   ("Example Systems", "Developer", "Jan 2021 - Dec 2022")]]
+        data = dict(payload(), full_name="Morgan Blake", projects=projects, email=None, phone=None,
+                    profile_summary=summary, certifications=certs, technical_skills={"Integrations": ["Connect-REST"]},
+                    achievements=["Won the delivery award."], education=["Bachelor of Science"])
+        wrong = dict(data, full_name="banking teams.", profile_summary=[*summary, "Tools: Jira, SQL"],
+                     education=[*certs, "Bachelor of Science"], achievements=["Systems Certificate"])
+        for source_only in (True, False):
+            with self.subTest(source_only=source_only), TemporaryDirectory() as tmp, patch(
+                    "resume_automation.template2.extraction.call_coforge_ai_studio",
+                    side_effect=[router_json(wrong), router_json(data)]) as gateway:
+                path, _ = render_document(".pdf", source, Path(tmp), template_id="template2", source_only=source_only)
+                doc = Document(path)
+                self.assertEqual(doc.core_properties.title.casefold(), "morgan blake")
+                lines = [p.text for p in doc.paragraphs]
+                self.assertEqual(lines[:lines.index("TECHNICAL SKILLS")],
+                                 ["Professional Summary:", *summary, "CERTIFICATIONS", *certs])
+                for paragraph in doc.paragraphs[1:1 + len(summary)]:
+                    self.assertTrue(paragraph._p.xpath("./w:pPr/w:numPr/w:numId"))
+                self.assertIn("Core Competencies: Case management, Workflow automation", lines)
+                self.assertEqual(lines[lines.index("Professional Experience:"):], [
+                    "Professional Experience:", "Organization: Example Bank", "Role: Associate Consultant",
+                    "Duration: Jan 2023 – Present", "Key Contributions:", "Reviewed the release checklist.",
+                    "Organization: Example Systems", "Role: Developer", "Duration: Jan 2021 – Dec 2022",
+                    "Key Contributions:", "Built the integration.", "KEY ACHIEVEMENTS", "Won the delivery award.",
+                    "Education:", "Bachelor of Science"])
+                if not source_only:
+                    self.assertEqual(gateway.call_count, 2)
+                    self.assertIn("Integrations: Connect-REST", lines)
+                    for field in ("candidate name", "profile_summary", "education", "achievements"):
+                        self.assertIn(field, gateway.call_args.args[0].split("Original resume evidence:")[0])
+
+    def test_word_section_boundaries_in_gateway_and_source_recovery(self):
+        doc = Document()
+        doc.add_paragraph("Morgan Example")
+        doc.add_paragraph("Technical Lead | Developer")
+        doc.add_paragraph("Contact: +91 9876543210")
+        doc.add_paragraph("Profile Summary")
+        doc.add_paragraph("Develops reliable applications.")
+        doc.add_paragraph("Skills")
+        skills = doc.add_table(rows=1, cols=2)
+        skills.cell(0, 0).text = "Requirement Management Tools\n"
+        skills.cell(0, 1).text = "Jira, Rally"
+        doc.add_paragraph("Certifications")
+        certs = doc.add_table(rows=0, cols=2)
+        for date, credential in (("Jan 2022", "Certificate A"), ("Apr 2023", "Certificate B")):
+            left, right = certs.add_row().cells
+            left.text, right.text = date, credential
+
+        projects = doc.add_table(rows=0, cols=4)
+        project_data = []
+        for title, role, period in (("Billing", "Senior Developer", "May 2023 - Present"),
+                                    ("Claims", "Developer", "Jan 2022 - Apr 2023")):
+            heading = projects.add_row().cells
+            heading[0].merge(heading[-1]).text = "Name of the Project: " + title
+            for values in (("Duration", period, "Role", role), ("Project Type", "Upgrade", "Technology", "SQL")):
+                for cell, value in zip(projects.add_row().cells, values):
+                    cell.text = value
+            for label, value in (("Project Overview\n", title + " overview."),
+                                 ("My Responsibilities", "Built " + title + ".\nTested " + title + ".")):
+                left, middle, right, end = projects.add_row().cells
+                left.merge(middle).text = label
+                right.merge(end).text = value
+            project_data.append(dict(project_title=title, role=role, duration=period, organization_name="",
+                                     description="", descriptive_title=False, responsibilities=[]))
+        doc.add_paragraph("Education")
+        doc.add_paragraph("Bachelor of Science")
+        upload = BytesIO()
+        doc.save(upload)
+        data = dict(payload(), full_name="Morgan Example", email=None, phone=None, projects=project_data,
+                    technical_skills={"Databases": ["SQL"]},
+                    certifications=["Jan 2022 | Certificate A", "Apr 2023 | Certificate B"],
+                    profile_summary=["Develops reliable applications."], education=["Bachelor of Science"])
+        wrong = dict(data, profile_summary=["Technical Lead | Developer", *data["profile_summary"]],
+                     certifications=[data["certifications"][0], "Name of the Project: Billing"],
+                     projects=[dict(project, organization_name="Duration") for project in project_data])
+        for source_only in (False, True):
+            with self.subTest(source_only=source_only), TemporaryDirectory() as tmp, patch(
+                    "resume_automation.template2.extraction.call_coforge_ai_studio",
+                    side_effect=[router_json(wrong), router_json(data)]) as gateway:
+                path, _ = render_document(".docx", upload.getvalue(), Path(tmp), template_id="template2",
+                                          source_only=source_only)
+                lines = [p.text for p in Document(path).paragraphs]
+                self.assertEqual(gateway.call_count, 0 if source_only else 2)
+                if not source_only:
+                    self.assertIn("Inspect certifications", gateway.call_args.args[0])
+                    self.assertIn("Missing source content in certifications", gateway.call_args.args[0])
+                    self.assertIn("organization_name: 'Duration'", gateway.call_args.args[0])
+                    self.assertIn("Databases: SQL", lines)
+                self.assertEqual(lines[:lines.index("TECHNICAL SKILLS")],
+                                 ["Professional Summary:", *data["profile_summary"], "CERTIFICATIONS",
+                                  *data["certifications"]])
+                self.assertIn("Requirement Management Tools: Jira, Rally", lines)
+                self.assertEqual(lines[-2:], ["Education:", "Bachelor of Science"])
+                for number, project in enumerate(project_data, 1):
+                    title = project["project_title"]
+                    start = lines.index(f"Project {number}: {title}")
+                    end = next(i for i in range(start + 1, len(lines))
+                               if lines[i].startswith("Project 2:") or lines[i] == "Education:")
+                    block = lines[start:end]
+                    self.assertIn("Organization: ", block)
+                    self.assertIn("Role: " + project["role"], block)
+                    self.assertIn("Environment: SQL", block)
+                    self.assertIn("Project Type: Upgrade", block)
+                    self.assertIn("Project Description: " + title + " overview.", block)
+                    self.assertEqual(block[block.index("Key Contributions:") + 1:],
+                                     ["Built " + title + ".", "Tested " + title + "."])
+
     @patch("resume_automation.template2.extraction.call_coforge_ai_studio")
     def test_corrected_structured_response_is_checked_against_original_evidence(self, gateway):
         source = b"Test Candidate\nProfessional Summary\nBuilds tools.\n"

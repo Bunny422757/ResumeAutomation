@@ -8,10 +8,13 @@ from html import unescape
 from pathlib import Path
 from threading import Lock
 
+import pypdfium2
 import requests  # noqa: F401 - older integrations patch extraction.requests
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from pydantic import ValidationError
+
+from .education import starts_qualification
 
 # Older integrations import the gateway and evidence helpers from this module.
 from .gateway import (  # noqa: F401
@@ -25,7 +28,9 @@ from .gateway import (  # noqa: F401
     configured_llm,
     request_captions,
 )
+from .mapping import EDUCATION
 from .overviews import NUMBERED_PROJECT, RESPONSIBILITIES, SECTION_END, Section, word_sections
+from .presentation import DATE_RANGE
 from .project_metadata import (  # noqa: F401
     overview_evidence,
     overview_records,
@@ -34,7 +39,9 @@ from .project_metadata import (  # noqa: F401
     recover_project_metadata,
 )
 from .schema import CoforgeResumeSchema, ProjectBlock, SkillCategory
+from .section_evidence import include_profile_introduction, repair_heading, section_heading
 from .skill_lists import is_skill_heading, recover_skill_lists
+from .source import column_cut, page_order, positioned_lines
 
 SYSTEM = EXTRACTION_INSTRUCTIONS
 schema = RESUME_RESPONSE_SCHEMA
@@ -125,15 +132,27 @@ _PDF_LABEL = re.compile(
 )
 
 
+def _starts_pdf_field(line):
+    label = line.rstrip(" :")
+    return (section_heading(label) or re.sub(r"[^a-z]", "", label.casefold()) in _PDF_HEADINGS
+            or NUMBERED_PROJECT.match(line) or SECTION_END.fullmatch(line) or _PDF_LABEL.match(line)
+            or re.fullmatch(RESPONSIBILITIES, label, re.I) or is_skill_heading(label)
+            or re.match(r"^[\w &/()-]{1,40}\s*:|^.{1,100}\bexperience\s*:", line, re.I)
+            or ("|" in line and DATE_RANGE.search(line)))
+
+
 def _repair_pdf_bullet_wraps(text: str) -> str:
     lines = []
     current_bullet: int | None = None
+    section = ""
     for raw in text.splitlines():
-        line = raw.strip()
+        line = repair_heading(raw.strip())
         if not line:
             lines.append("")
             current_bullet = None
             continue
+        if heading := section_heading(line.rstrip(":")):
+            section = heading
         numbered = _PDF_NUMBER.match(line)
         if numbered:
             lines.append(f"{numbered[1]} {numbered[2]}")
@@ -144,21 +163,78 @@ def _repair_pdf_bullet_wraps(text: str) -> str:
             lines.append("• " + bullet[1].strip())
             current_bullet = len(lines) - 1
             continue
-        heading = re.sub(r"[^a-z]", "", line.casefold())
-        if (
-            current_bullet is not None
-            and heading not in _PDF_HEADINGS
-            and not NUMBERED_PROJECT.match(line)
-            and not SECTION_END.fullmatch(line)
-            and not _PDF_LABEL.match(line)
-            and not re.fullmatch(RESPONSIBILITIES, line.rstrip(" :"), re.I)
-            and not is_skill_heading(line.rstrip(":"))
-            and not re.match(r"^[\w &/()-]{1,40}\s*:|^.{1,100}\bexperience\s*:", line, re.I)
-        ):
+        if (current_bullet is not None and not _starts_pdf_field(line)
+                and not (section == EDUCATION and starts_qualification(line))):
             lines[current_bullet] += " " + line
             continue
         lines.append(line)
         current_bullet = None
+    return "\n".join(lines)
+
+
+def _pdf_continuation(previous, row, right, section):
+    if previous is None or previous.size != row.size or not 0 < previous.y - row.y < 1.7 * row.size:
+        return None
+    indent = row.left - previous.left
+    if not -2 <= indent <= 3 * row.size:
+        return None
+    line, preceding = row.item.text, previous.item.text
+    bullet = _PDF_BULLET.match(preceding)
+    if section == EDUCATION and starts_qualification(line):
+        return None
+    if section == EDUCATION and re.match(r"^(?:CGPA|GPA|grade)\s*:", line, re.I):
+        return " | "
+    if (_starts_pdf_field(line) or section_heading(preceding.rstrip(":"))
+            or preceding.endswith((".", "!", "?", ":")) or ("|" in preceding and DATE_RANGE.search(preceding))):
+        return None
+    if previous.item.strong != row.item.strong and not bullet:
+        return None
+    if previous.right < right - 5 * row.size:
+        if not (bullet and indent > row.size):
+            return None
+        if section == EDUCATION:
+            return " | "
+    return "" if preceding.endswith("-") else " "
+
+
+def pdf_page_text(page, number, native=None):
+    """Read native lines in visual order and join only supported physical wraps."""
+    try:
+        rows = positioned_lines(page, number)
+    except pypdfium2.PdfiumError:
+        rows = []
+    if not rows:
+        if native is None:
+            text_page = page.get_textpage()
+            try:
+                native = text_page.get_text_bounded()
+            finally:
+                text_page.close()
+        return _repair_pdf_bullet_wraps(native)
+    cut = column_cut(rows, page.get_width())
+    columns = ([row for row in rows if row.left < cut], [row for row in rows if row.left >= cut]) if cut else (rows,)
+    lines = []
+    for column in columns:
+        right = max((row.right for row in column), default=0)
+        previous = None
+        section = ""
+        for row in page_order(column):
+            line = repair_heading(row.item.text)
+            bullet = _PDF_BULLET.match(line)
+            numbered = _PDF_NUMBER.match(line)
+            heading = section_heading(line.rstrip(":"))
+            if heading:
+                section = heading
+            elif bullet:
+                line = "• " + bullet[1].strip()
+            elif numbered:
+                line = f"{numbered[1]} {numbered[2]}"
+            elif (separator := _pdf_continuation(previous, row, right, section)) is not None:
+                lines[-1] += separator + line
+                previous = row
+                continue
+            lines.append(line)
+            previous = row
     return "\n".join(lines)
 
 
@@ -192,17 +268,13 @@ def join_pdf_pages(pages: list[str]) -> str:
 
 
 def _read_pdf_text(path: Path) -> str:
-    import pypdfium2
-
     with _conversion_lock, pypdfium2.PdfDocument(path) as pdf:
-        return join_pdf_pages([page.get_textpage().get_text_bounded() for page in pdf])
+        return include_profile_introduction(join_pdf_pages([pdf_page_text(page, i) for i, page in enumerate(pdf, 1)]))
 
 
 def _load_pdf_without_docling(path: Path, model_error: Exception) -> SourceDocument:
-    import pypdfium2
-
     try:
-        pdf_text = _repair_pdf_bullet_wraps(_read_pdf_text(path))
+        pdf_text = _read_pdf_text(path)
     except pypdfium2.PdfiumError as exc:
         message = f"Docling could not download its model and local text extraction failed for {path.name}."
         raise ValueError(message) from exc
@@ -262,13 +334,11 @@ def load_source_with_docling(path: Path) -> SourceDocument:
             warnings.append("Inspect embedded Word graphics for additional resume content.")
     pdf_text = ""
     if path.suffix.lower() == ".pdf":
-        import pypdfium2
-
         try:
-            pdf_text = _repair_pdf_bullet_wraps(_read_pdf_text(path))
+            pdf_text = _read_pdf_text(path)
         except pypdfium2.PdfiumError:
             warnings.append("Could not read the PDF text layer to cross-check project metadata.")
-    return SourceDocument(unescape(markdown), warnings, pdf_text, tables)
+    return SourceDocument(include_profile_introduction(unescape(markdown)), warnings, pdf_text, tables)
 
 
 def invalid_title(title: str, project: ProjectBlock, skills: set[str]) -> bool:
